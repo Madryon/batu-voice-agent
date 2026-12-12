@@ -1,0 +1,20 @@
+name: CI Checks
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install verification dependencies
+        run: python -m pip install --upgrade pip "rapidfuzz>=3.0.0,<4.0" "cryptography>=42.0.0,<52.0"
+      - name: Run syntax and self-test suite
+        run: python tests/run_checks.py
