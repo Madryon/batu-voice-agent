@@ -1,0 +1,18 @@
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+
+# Runtime state, browser profiles, API keys, vaults, models, logs, and screenshots
+data/
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+*.tmp
+
+# IDE and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
