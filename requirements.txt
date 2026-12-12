@@ -1,0 +1,22 @@
+# Offline voice & Brave browser agent suite ("Batu")
+# Core required packages
+sounddevice>=0.4.6,<1.0
+numpy>=1.24.0,<3.0
+rapidfuzz>=3.0.0,<4.0
+playwright>=1.40.0,<2.0
+cryptography>=42.0.0,<52.0
+faster-whisper>=1.0.0,<2.0
+
+# Recommended Silero VAD runtime (also bundled with faster-whisper)
+onnxruntime>=1.16.0,<2.0
+
+# Optional: alternative VAD (if not using Silero/onnxruntime)
+# webrtcvad-wheels>=2.0.10,<3.0
+
+# Optional: fast English-only fallback STT
+# vosk>=0.3.45,<0.4
+
+# Optional: offline TTS (Windows also supports SAPI via pywin32; Piper CLI optional)
+# pyttsx3>=2.90,<3.0
+
+# Note: Gemini, Groq (Chat + Whisper STT), and local Ollama use Python stdlib urllib only (no extra package).
