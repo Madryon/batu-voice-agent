@@ -165,7 +165,7 @@ class VADConfig:
     silero_threshold: float = 0.34
     silero_neg_threshold: float = 0.20
     webrtcvad_mode: int = 2
-    silence_ms: int = 864
+    silence_ms: int = 550
     trailing_silence_ms: int = 320
     min_speech_ms: int = 192
     max_utterance_s: float = 15.0
@@ -188,7 +188,7 @@ class STTConfig:
         MODELS_DIR / "vosk-model-small-en-us-0.15",
     )
     max_consecutive_errors: int = 5
-    beam_size: int = 5
+    beam_size: int = 1
     temperature: float = 0.0
     condition_on_previous_text: bool = False
     max_compression_ratio: float = 2.4
@@ -269,7 +269,7 @@ class APIConfig:
     quota_path: Path = QUOTA_STATE_PATH
     plan_cache_path: Path = PLAN_CACHE_PATH
     plan_cache_max_entries: int = 250
-    stt_idle_unload_s: float = 180.0
+    stt_idle_unload_s: float = 900.0
     auto_cloud_stt: bool = True
     offline_mode: bool = False
 
@@ -1522,6 +1522,23 @@ def _whisper_rank(path: Path) -> int:
     return 10
 
 
+def _has_cuda() -> bool:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
+
+
+def _cpu_rank(path: Path) -> int:
+    """CPU order: small, base, tiny, then heavier models."""
+    name = path.name.lower()
+    for rank, tag in enumerate(("small", "base", "tiny", "medium", "large-v3-turbo", "large")):
+        if tag in name:
+            return rank
+    return 10
+
+
 def resolve_stt(stt: STTConfig, language: str = "auto",
                 has_groq_key: bool = False, groq_model: str = "whisper-large-v3-turbo") -> Optional[STTSelection]:
     """Select STT backend: local Whisper/Vosk (offline) or optional Groq Whisper (zero local RAM)."""
@@ -1530,7 +1547,7 @@ def resolve_stt(stt: STTConfig, language: str = "auto",
         for d in MODELS_DIR.iterdir():
             if d.is_dir() and d not in candidates and (d / "model.bin").is_file() and not d.name.lower().endswith(".en"):
                 candidates.append(d)
-    candidates.sort(key=_whisper_rank)
+    candidates.sort(key=_whisper_rank if _has_cuda() else _cpu_rank)
     whisper_dir = candidates[0] if candidates else None
     vosk_dir = next((d for d in stt.vosk_model_dirs if (d / "am").is_dir()), None)
     if stt.engine == "whisper":
@@ -1612,7 +1629,7 @@ class WhisperSTT(SpeechRecognizer):
             return det, prob
         return self._last_lang, prob
 
-    def _run_once(self, audio: Any, lang: Optional[str], prompt: str, hotwords: str) -> tuple[list[Any], Any]:
+    def _run_once(self, audio: Any, lang: Optional[str], prompt: str, hotwords: str) -> tuple[Iterable[Any], Any]:
         kwargs: dict[str, Any] = {
             "language": lang,
             "beam_size": self._cfg.beam_size,
@@ -1628,12 +1645,10 @@ class WhisperSTT(SpeechRecognizer):
         if hotwords:
             kwargs["hotwords"] = hotwords
         try:
-            segs_it, info = self._model.transcribe(audio, **kwargs)
-            return list(segs_it), info
+            return self._model.transcribe(audio, **kwargs)  # lazy: nothing decoded yet
         except TypeError:
             kwargs.pop("hotwords", None)
-            segs_it, info = self._model.transcribe(audio, **kwargs)
-            return list(segs_it), info
+            return self._model.transcribe(audio, **kwargs)
 
     def transcribe(self, pcm_16k: bytes, language_pref: str,
                    prompt: str = "", hotwords: str = "") -> TranscriptResult:
@@ -1646,16 +1661,16 @@ class WhisperSTT(SpeechRecognizer):
             return TranscriptResult("", self._last_lang, 0.0, "empty")
         forced = language_pref if language_pref in ("en", "hi") else None
         try:
-            segs, info = self._run_once(audio, forced, prompt, hotwords)
+            segs_it, info = self._run_once(audio, forced, prompt, hotwords)
             if forced is None:
                 chosen_lang, lang_prob = self._pick_en_hi(info)
                 if getattr(info, "language", None) not in ("en", "hi"):
-                    segs, info = self._run_once(audio, chosen_lang, prompt, hotwords)
-                    lang_prob = float(getattr(info, "language_probability", lang_prob))
+                    segs_it, info = self._run_once(audio, chosen_lang, prompt, hotwords)
             else:
                 chosen_lang = forced
                 self._last_lang = forced
                 lang_prob = float(getattr(info, "language_probability", 1.0))
+            segs = list(segs_it)  # decode only once, after the language is settled
         except Exception as exc:
             raise SpeechError(f"Whisper transcription failed: {exc}") from exc
 
