@@ -6603,6 +6603,17 @@ def run_selftest(cfg: AgentConfig) -> int:
         check(cmd_obj.get("ok") is True and any("API Quota" in ln for ln in cmd_obj.get("lines", []))
               and st_obj.get("offline_mode") is False,
               "local_srv", f"LocalAgentServer 127.0.0.1:{bport} responded cleanly")
+        bad = urllib.request.Request(
+            f"http://127.0.0.1:{bport}/api/command", data=b'{"text": "quota"}',
+            headers={"Content-Type": "text/plain", "Origin": "http://evil.example"}, method="POST")
+        try:
+            _urlopen_smart(bad, 2.0).close()
+            code = 200
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        check(code == 403, "local_srv", "rejects cross-site requests")
+        check(_cpu_rank(Path("faster-whisper-small")) < _cpu_rank(Path("faster-whisper-large-v3-turbo")),
+              "stt_rank", "CPU prefers small over large")
     finally:
         httpd_agent.stop()
 
