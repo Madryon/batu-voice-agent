@@ -263,7 +263,7 @@ class APIConfig:
     rpm_limit_per_key: int = 28
     daily_limit_per_key: int = 1500
     cooldown_s: float = 65.0
-    timeout_s: float = 15.0
+    timeout_s: float = 8.0
     provider_order: tuple[str, ...] = ("gemini", "groq", "ollama", "local_openai")
     keys_path: Path = API_KEYS_PATH
     quota_path: Path = QUOTA_STATE_PATH
@@ -5456,6 +5456,7 @@ class HybridPlanner:
         self._post = transport or _default_http_json
         self._sleep = sleep_fn or time.sleep
         self._offline = bool(api_cfg.offline_mode)
+        self._cloud_down_until = 0.0
         self._last_probe = 0.0
         self._last_local_probe = 0.0
         self._ollama_model: Optional[str] = None
@@ -5609,6 +5610,9 @@ class HybridPlanner:
                 self._log.debug("Local OpenAI server call failed: %s", exc)
             return None
 
+        if time.monotonic() < self._cloud_down_until:
+            self.last_status = "Cloud unreachable; using local only for now."
+            return None
         tried: set[str] = set()
         waited_rpm = False
         while True:
@@ -5675,6 +5679,8 @@ class HybridPlanner:
                 self._log.warning("%s HTTP %s: %s", provider, status, raw[:140])
             except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError, KeyError, IndexError) as exc:
                 self._log.debug("%s request failed: %s", provider, exc)
+                if isinstance(exc, OSError):  # includes URLError and timeouts
+                    self._cloud_down_until = time.monotonic() + 60.0
                 return None
 
     def plan(self, utterance: str, profile: Any, history: Sequence[Any],
