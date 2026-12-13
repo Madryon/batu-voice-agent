@@ -5840,7 +5840,16 @@ const j=await r.json();document.getElementById('out').textContent=(j.lines||[]).
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _trusted(self) -> bool:
+                allowed = {f"127.0.0.1:{srv_ref.port}", f"localhost:{srv_ref.port}"}
+                origin = self.headers.get("Origin")
+                return (self.headers.get("Host") in allowed
+                        and (not origin or origin in {f"http://{h}" for h in allowed}))
+
             def do_GET(self) -> None:
+                if not self._trusted():
+                    self._json(403, {"ok": False, "error": "Forbidden"})
+                    return
                 if self.path == "/" or self.path.startswith("/?"):
                     body = srv_ref._HTML.encode("utf-8")
                     self.send_response(200)
@@ -5861,6 +5870,10 @@ const j=await r.json();document.getElementById('out').textContent=(j.lines||[]).
                 self._json(404, {"error": "Not found"})
 
             def do_POST(self) -> None:
+                ctype = self.headers.get("Content-Type", "")
+                if not self._trusted() or not ctype.startswith("application/json"):
+                    self._json(403, {"ok": False, "error": "Forbidden"})
+                    return
                 if self.path != "/api/command":
                     self._json(404, {"error": "Not found"})
                     return
