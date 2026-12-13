@@ -3952,6 +3952,17 @@ def _save_debug_utterance(utt: SpeechUtterance, tr: TranscriptResult) -> None:
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _beep() -> None:
+    """80 ms tone: shorter than VAD min_speech_ms, so it is not taken as a command."""
+    try:
+        import numpy as np
+        import sounddevice as sd
+        t = np.arange(int(16000 * 0.08)) / 16000.0
+        sd.play((0.15 * np.sin(2 * np.pi * 880 * t)).astype(np.float32), 16000)
+    except Exception:
+        pass
+
+
 class VoiceAgent:
     """Decoupled worker pipeline: Audio -> VAD -> STT -> Router -> Executor -> Feedback."""
 
@@ -3975,6 +3986,9 @@ class VoiceAgent:
         self._pending_confirm_step: Optional[PlanStep] = None
         self._pending_slot: Optional[str] = None
         self._plan_cancel = threading.Event()
+        self._epoch = 0
+        self._epoch_lock = threading.Lock()
+        self._routing = threading.Event()
         self._plan_queue: "queue.Queue[Any]" = queue.Queue()
         self._exec_thread: Optional[threading.Thread] = None
         self._tts_guard_lock = threading.Lock()
@@ -4027,15 +4041,19 @@ class VoiceAgent:
             item = self._plan_queue.get()
             if item is _STOP:
                 break
-            raw_text, plan, done_evt = item
+            raw_text, plan, done_evt, epoch = item
             try:
                 self._plan_cancel.clear()
+                if epoch != self._epoch:
+                    continue
                 self._bus.set_state(AgentState.ACTING)
                 last_target = ""
                 for step in plan.steps:
                     if self._stop.is_set() or self._plan_cancel.is_set():
                         break
+                    t0 = time.perf_counter()
                     res = self._registry.dispatch(step, confirmed=False)
+                    self._log.info("Timing: action %s %.2fs", step.tool, time.perf_counter() - t0)
                     if res.needs_confirm:
                         self._pending_confirm_step = step
                         self._notify(res.message)
@@ -4076,6 +4094,14 @@ class VoiceAgent:
                 break
             if queued is not _STOP and len(queued) >= 3 and queued[2] is not None:
                 queued[2].set()
+
+    def _interrupt(self) -> None:
+        """Cancel the current thought/action and forget pending questions."""
+        with self._epoch_lock:
+            self._epoch += 1
+            self._pending_confirm_step = None
+            self._pending_slot = None
+            self._cancel_running()
 
     def _lazy_snapshot(self) -> Optional[dict[str, Any]]:
         if self._browser is None:
@@ -4122,7 +4148,7 @@ class VoiceAgent:
             slot_plan = ExecutionPlan((PlanStep(slot_tool, {"name": cleaned_slot}),), source="slot")
             self._start_executor()
             done_evt = threading.Event() if wait_exec else None
-            self._plan_queue.put((text, slot_plan, done_evt))
+            self._plan_queue.put((text, slot_plan, done_evt, self._epoch))
             if done_evt is not None:
                 done_evt.wait(timeout=45.0)
             return
@@ -4166,6 +4192,8 @@ class VoiceAgent:
             return
 
         self._bus.set_state(AgentState.THINKING)
+        epoch = self._epoch
+        started = time.perf_counter()
         if len(alternatives) > 1:
             outcome, chosen = self._router.route_alternatives(alternatives, snapshot_fn=self._lazy_snapshot)
             if chosen and chosen != text:
@@ -4174,10 +4202,17 @@ class VoiceAgent:
         else:
             outcome = self._router.route(text, snapshot_fn=self._lazy_snapshot)
 
+        self._log.info("Timing: routing %.2fs", time.perf_counter() - started)
+        if epoch != self._epoch:
+            self._bus.set_state(AgentState.LISTENING)
+            return  # user said stop while we were thinking
         if outcome.kind == "plan" and outcome.plan is not None:
             self._start_executor()
             done_evt = threading.Event() if wait_exec else None
-            self._plan_queue.put((text, outcome.plan, done_evt))
+            with self._epoch_lock:
+                if epoch != self._epoch:
+                    return
+                self._plan_queue.put((text, outcome.plan, done_evt, epoch))
             if done_evt is not None:
                 done_evt.wait(timeout=45.0)
         elif outcome.kind in ("reply", "clarify"):
@@ -4191,6 +4226,7 @@ class VoiceAgent:
                   stt: SpeechRecognizer) -> None:
         """Run concurrent VAD producer + STT worker + router consumer."""
         utt_queue: "queue.Queue[Any]" = queue.Queue(maxsize=8)
+        text_queue: "queue.Queue[Any]" = queue.Queue(maxsize=8)
         stt_errors = [0]
         self._active_segmenter = segmenter
         prof = self._profiles.get()
@@ -4233,7 +4269,11 @@ class VoiceAgent:
                     [p.assistant_name] + list(p.favorite_sites) + list(p.aliases))
                 prompt = f"Hello {p.assistant_name}. " + ", ".join(list(p.favorite_sites) + list(p.macros))
                 try:
+                    _beep()
+                    say("Samajh raha hoon...")
+                    t0 = time.perf_counter()
                     tr = stt.transcribe(item.pcm_16k, lang_pref, prompt=prompt, hotwords=hotwords)
+                    self._log.info("Timing: STT %.2fs", time.perf_counter() - t0)
                     stt_errors[0] = 0
                     if self._cfg.debug_audio:
                         _save_debug_utterance(item, tr)
@@ -4242,8 +4282,21 @@ class VoiceAgent:
                         continue
                     audio.adapt_speech_gain(float(item.peak) * 0.35, item.peak)
                     if tr.text:
-                        self.handle_text(tr.text, tr.language, tr.confidence,
-                                         show_heard=True, alternatives=tr.alternatives)
+                        busy = (self._routing.is_set() or not text_queue.empty()
+                                or self._bus.state in (AgentState.ACTING, AgentState.SPEAKING))
+                        if busy and normalize_hinglish(tr.text) in _BARGE_STOP:
+                            while not text_queue.empty():
+                                try:
+                                    text_queue.get_nowait()
+                                except queue.Empty:
+                                    break
+                            self._interrupt()
+                            self._notify("Stopped.")
+                        else:
+                            try:
+                                text_queue.put_nowait(tr)
+                            except queue.Full:
+                                self._log.warning("Command queue full; dropped: %s", tr.text)
                 except SpeechError as exc:
                     stt_errors[0] += 1
                     self._log.warning("STT error %d/%d: %s", stt_errors[0],
@@ -4253,9 +4306,26 @@ class VoiceAgent:
                         self._stop.set()
                         break
 
+        def _router_worker() -> None:
+            while not self._stop.is_set():
+                try:
+                    tr = text_queue.get(timeout=0.3)
+                except queue.Empty:
+                    continue
+                self._routing.set()
+                try:
+                    self.handle_text(tr.text, tr.language, tr.confidence,
+                                     show_heard=True, alternatives=tr.alternatives)
+                except Exception:
+                    self._log.exception("Command failed: %s", tr.text)
+                finally:
+                    self._routing.clear()
+
         self._start_executor()
         self._bus.set_state(AgentState.LISTENING)
         self._notify('Listening... say "help" (or "madad") for commands.')
+        router_t = threading.Thread(target=_router_worker, name="router-worker", daemon=True)
+        router_t.start()
         vad_t = threading.Thread(target=_vad_worker, name="vad-worker", daemon=True)
         stt_t = threading.Thread(target=_stt_worker, name="stt-worker", daemon=True)
         vad_t.start()
@@ -4264,6 +4334,7 @@ class VoiceAgent:
             time.sleep(0.2)
         vad_t.join(timeout=2)
         stt_t.join(timeout=2)
+        router_t.join(timeout=2)
 
     def run_text(self, read_line: Callable[[], str]) -> None:
         """Interactive text mode (no microphone, no STT)."""
@@ -5331,6 +5402,15 @@ class LazyUnloadSTT(SpeechRecognizer):
             self._inner = self._factory()
         self._last_used = time.monotonic()
         return self._inner
+
+    def warm(self) -> None:
+        """Load the model ahead of the first command."""
+        try:
+            with self._lock:
+                self._get()
+        except Exception as exc:
+            if self._log is not None:
+                self._log.warning("Model preload failed: %s", exc)
 
     def maybe_unload(self) -> bool:
         """Unload wrapped model weights if idle beyond idle_unload_s; returns True if unloaded."""
@@ -6798,6 +6878,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sel_snap = selection
                 stt_rec = LazyUnloadSTT(lambda: build_stt(sel_snap, cfg, logger),
                                         idle_unload_s=cfg.api.stt_idle_unload_s, logger=logger)
+                threading.Thread(target=stt_rec.warm, name="stt-warmup", daemon=True).start()
             else:
                 say(f"Loading {selection.engine} ({selection.model_dir.name})...")
                 stt_rec = build_stt(selection, cfg, logger)
