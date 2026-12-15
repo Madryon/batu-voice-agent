@@ -2,19 +2,29 @@ name: CI Checks
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "feat/**"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "feat/**"]
 
 jobs:
-  selftest:
+  test-and-lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install verification dependencies
-        run: python -m pip install --upgrade pip "rapidfuzz>=3.0.0,<4.0" "cryptography>=42.0.0,<52.0"
-      - name: Run syntax and self-test suite
+      - name: Install lightweight offline test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pytest>=8.0" "psutil>=5.9" "PyYAML>=6.0" "numpy>=1.24" "rapidfuzz>=3.0" "symspellpy>=6.7" "onnxruntime>=1.16" "pyperclip>=1.8" "Pillow>=10.0" "cryptography>=42.0"
+      - name: Byte-compile modular codebase
+        run: python -m compileall src scripts tests
+      - name: Run offline pytest suite
+        run: python -m pytest -v
+      - name: Verify hardware dry-check and mocked RAM/RTF budgets
+        run: |
+          PYTHONPATH=src python -m batu.main --dry-check
+          python scripts/benchmark.py --mock --cycles 3 --assert-budget
+      - name: Run legacy compatibility checks
         run: python tests/run_checks.py

@@ -1,0 +1,437 @@
+"""Batu offline voice agent entrypoint with Eco Mode, thermal capping & graceful shutdown."""
+from __future__ import annotations
+
+import argparse
+import logging
+import logging.handlers
+import platform
+import queue
+import signal
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import numpy as np
+
+from .audio import (
+    AudioCaptureStream,
+    MediaPlaybackGuard,
+    SileroOnnxVAD,
+    SpeechSegmenter,
+    WakeWordDetector,
+)
+from .config import BatuConfig, RuntimeProfile, load_config, resolve_runtime_profile
+from .core import AgentState, EventBus, MemoryStore, StateMachine, ToolRegistry
+from .router import CommandRouter
+from .stt import AutocorrectPipeline, WhisperInt8Engine
+from .tools import ClipboardTyper, ToolSuite, register_all_tools
+from .ui import ChimePlayer, StatusOrb, TrayController
+
+_STOP = object()
+
+
+def apply_thermal_process_priority(
+    below_normal: bool = True,
+    process_obj: Optional[Any] = None,
+    system_name: Optional[str] = None,
+) -> bool:
+    """Lower process scheduling priority so VS Code/browser never lag on 8 GB laptops."""
+    if not below_normal:
+        return False
+    try:
+        import psutil
+        proc = process_obj or psutil.Process()
+        sys_nm = system_name or platform.system()
+        if sys_nm == "Windows":
+            proc.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        else:
+            proc.nice(10)
+        return True
+    except Exception:
+        return False
+
+
+def _setup_logging(log_dir: Path, level: str = "INFO") -> logging.Logger:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("batu")
+    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
+    if not logger.handlers:
+        fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        fh = logging.handlers.RotatingFileHandler(
+            log_dir / "batu.log", maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        fh.setFormatter(fmt)
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(fmt)
+        logger.addHandler(fh)
+        logger.addHandler(sh)
+    return logger
+
+
+class BatuDaemon:
+    """Coordinates audio capture, ONNX wake word, Silero VAD, lazy INT8 STT, router & UI."""
+
+    def __init__(
+        self,
+        cfg: BatuConfig,
+        runtime: Optional[RuntimeProfile] = None,
+        headless: bool = False,
+        logger: Optional[logging.Logger] = None,
+        memory: Optional[MemoryStore] = None,
+        bus: Optional[EventBus] = None,
+        stt: Optional[WhisperInt8Engine] = None,
+        audio: Optional[AudioCaptureStream] = None,
+        media_guard: Optional[MediaPlaybackGuard] = None,
+        wake_detector: Optional[WakeWordDetector] = None,
+        vad: Optional[SileroOnnxVAD] = None,
+        router: Optional[CommandRouter] = None,
+        typer: Optional[ClipboardTyper] = None,
+        chimes: Optional[ChimePlayer] = None,
+        orb: Optional[StatusOrb] = None,
+        tray: Optional[TrayController] = None,
+    ) -> None:
+        self.cfg = cfg
+        self.runtime = runtime or resolve_runtime_profile(cfg)
+        self.log = logger or logging.getLogger("batu.daemon")
+        self.stop_event = threading.Event()
+        self.bus = bus or EventBus(logger=self.log)
+        self.memory = memory or MemoryStore(cfg.paths.db_path)
+        self.chimes = chimes or ChimePlayer(enabled=cfg.ui.chimes_enabled and not headless)
+        self.orb = orb or StatusOrb(enabled=cfg.ui.orb_enabled and not headless, logger=self.log)
+
+        self.media_guard = media_guard or MediaPlaybackGuard(
+            use_pycaw=cfg.wake_word.media_guard_pycaw,
+            pause_during_media=cfg.wake_word.pause_during_media,
+        )
+        self.audio = audio or AudioCaptureStream(cfg.audio, logger=self.log)
+        self.vad = vad or SileroOnnxVAD(
+            cfg.paths.models_dir / "silero_vad.onnx",
+            threshold=cfg.vad.threshold,
+            whisper_threshold=cfg.vad.whisper_threshold,
+            sample_rate=cfg.audio.sample_rate,
+            intra_op_threads=cfg.hardware.onnx_intra_op_threads,
+            inter_op_threads=cfg.hardware.onnx_inter_op_threads,
+            logger=self.log,
+        )
+        self.segmenter = SpeechSegmenter(
+            self.vad,
+            sample_rate=cfg.audio.sample_rate,
+            chunk_samples=cfg.audio.chunk_samples,
+            preroll_ms=cfg.audio.preroll_ms,
+            silence_ms=cfg.vad.silence_ms,
+            min_speech_ms=cfg.vad.min_speech_ms,
+            max_utterance_s=cfg.vad.max_utterance_s,
+        )
+        self.wake = wake_detector or WakeWordDetector(
+            cfg.wake_word,
+            cfg.paths.models_dir,
+            media_guard=self.media_guard,
+            logger=self.log,
+        )
+        self.stt = stt or WhisperInt8Engine(
+            cfg.paths.models_dir,
+            self.runtime.stt_model_name,
+            cfg.stt,
+            cfg.hardware,
+            auto_unload_s=self.runtime.stt_auto_unload_s,
+            logger=self.log,
+        )
+        self.autocorrect = AutocorrectPipeline(memory=self.memory, whitelist=cfg.hotwords, logger=self.log)
+        self.router = router or CommandRouter()
+        self.registry = ToolRegistry(memory=self.memory, bus=self.bus)
+        self.typer = typer or ClipboardTyper()
+        self.tools: ToolSuite = register_all_tools(
+            self.registry,
+            cfg,
+            memory=self.memory,
+            autocorrect=self.autocorrect,
+            typer=self.typer,
+        )
+
+        self.tray: Optional[TrayController] = tray
+        self.state_machine = StateMachine(
+            command_idle_timeout_s=cfg.stt.command_idle_timeout_s,
+            confirm_timeout_s=cfg.safety.confirm_timeout_s,
+            initial_state=AgentState.SLEEP if self.wake.available else AgentState.COMMAND,
+            on_change=self._on_state_change,
+        )
+        if self.tray is None:
+            self.tray = TrayController(
+                get_state=lambda: self.state_machine.state,
+                on_toggle_mute=self._toggle_mute_from_ui,
+                is_whisper_mode=lambda: self.audio.whisper_mode,
+                on_toggle_whisper=self._toggle_whisper_from_ui,
+                is_media_pause=lambda: self.media_guard.manual_pause,
+                on_toggle_media_pause=self._toggle_media_pause_from_ui,
+                on_exit=self.request_stop,
+                enabled=cfg.ui.tray_enabled and not headless,
+                logger=self.log,
+            )
+        self._utt_q: "queue.Queue[Any]" = queue.Queue(maxsize=16)
+
+    def _on_state_change(self, prev: AgentState, curr: AgentState) -> None:
+        self.orb.set_state(curr)
+        if self.tray is not None:
+            self.tray.refresh()
+        self.bus.publish("state.changed", {"from": prev.value, "to": curr.value})
+        if curr == AgentState.SLEEP and prev != AgentState.SLEEP:
+            self.chimes.play("sleep")
+            self.autocorrect.unload()
+
+    def _toggle_mute_from_ui(self) -> None:
+        self.state_machine.toggle_mute()
+
+    def set_whisper_mode(self, enabled: bool) -> None:
+        self.audio.set_whisper_mode(enabled)
+        self.vad.set_whisper_mode(enabled)
+        self.bus.publish("whisper_mode.changed", {"enabled": enabled})
+
+    def _toggle_whisper_from_ui(self) -> None:
+        self.set_whisper_mode(not self.audio.whisper_mode)
+        if self.tray is not None:
+            self.tray.refresh()
+
+    def _toggle_media_pause_from_ui(self) -> None:
+        self.media_guard.set_manual_pause(not self.media_guard.manual_pause)
+        if self.tray is not None:
+            self.tray.refresh()
+
+    def request_stop(self) -> None:
+        self.stop_event.set()
+        try:
+            self._utt_q.put_nowait(_STOP)
+        except queue.Full:
+            pass
+
+    def handle_transcript(self, raw_text: str) -> str:
+        """Process one transcribed or typed phrase across SLEEP / COMMAND / DICTATION / AWAITING_CONFIRM."""
+        text = raw_text.strip()
+        if not text:
+            return ""
+        state = self.state_machine.state
+        if state == AgentState.MUTED:
+            return ""
+
+        if state == AgentState.SLEEP:
+            low = text.lower()
+            if self.cfg.wake_word.phrase.replace("_", " ") in low or "hey batu" in low:
+                self.state_machine.wake()
+                self.chimes.play("wake")
+                return "Awake in COMMAND mode."
+            return ""
+
+        if state == AgentState.AWAITING_CONFIRM:
+            routed_confirm = self.router.route(text)
+            if routed_confirm.kind == "confirm":
+                res = self.registry.confirm_pending(self.state_machine)
+                self.chimes.play("confirm" if res.ok else "error")
+                return res.message
+            if routed_confirm.kind == "cancel":
+                res = self.registry.cancel_pending(self.state_machine)
+                self.chimes.play("done")
+                return res.message
+            # Unrelated utterance aborts confirmation safely and falls through as new command
+            self.registry.cancel_pending(self.state_machine)
+
+        routed = self.router.route(text)
+        if self.state_machine.state == AgentState.DICTATION:
+            if routed.kind == "mode" and routed.mode_delta in ("COMMAND", "SLEEP"):
+                if routed.mode_delta == "SLEEP":
+                    self.state_machine.sleep()
+                else:
+                    self.state_machine.exit_dictation()
+                self.chimes.play("dictation_off")
+                return routed.reply
+            if routed.kind == "whisper" and routed.whisper_delta is not None:
+                self.set_whisper_mode(routed.whisper_delta)
+                self.chimes.play("done")
+                return routed.reply
+            if routed.kind == "steps" and len(routed.steps) == 1 and routed.steps[0].tool == "dictation_edit":
+                res = self.registry.execute_or_gate("dictation_edit", routed.steps[0].args, self.state_machine)
+                self.chimes.play("done" if res.ok else "error")
+                return res.message
+            corrected = self.autocorrect.correct(text)
+            pasted = self.typer.paste_text(f"{corrected} ")
+            self.state_machine.touch_activity()
+            self.chimes.play("done" if pasted else "error")
+            return f"Dictated: {corrected}"
+
+        if routed.kind == "mode":
+            if routed.mode_delta == "DICTATION":
+                self.state_machine.enter_dictation()
+                self.chimes.play("dictation_on")
+            elif routed.mode_delta == "SLEEP":
+                self.state_machine.sleep()
+            else:
+                self.state_machine.exit_dictation()
+            return routed.reply
+
+        if routed.kind == "whisper" and routed.whisper_delta is not None:
+            self.set_whisper_mode(routed.whisper_delta)
+            self.chimes.play("done")
+            return routed.reply
+
+        if routed.kind != "steps":
+            self.chimes.play("error")
+            return routed.reply
+
+        messages: list[str] = []
+        for step in routed.steps:
+            res = self.registry.execute_or_gate(step.tool, step.args, self.state_machine)
+            messages.append(res.message)
+            self.chimes.play("done" if res.ok else "error")
+            if self.state_machine.state == AgentState.AWAITING_CONFIRM:
+                break
+        return " | ".join(messages)
+
+    def _audio_loop(self) -> None:
+        try:
+            for chunk in self.audio.read_chunks(self.stop_event, timeout=0.3):
+                state = self.state_machine.state
+                if state == AgentState.MUTED:
+                    continue
+                if state == AgentState.SLEEP:
+                    if self.wake.available:
+                        if self.wake.accept_chunk(chunk):
+                            self.segmenter.reset()
+                            self.state_machine.wake()
+                            self.chimes.play("wake")
+                        continue
+                utt = self.segmenter.accept_chunk(chunk)
+                if utt is not None:
+                    if self._utt_q.full():
+                        try:
+                            self._utt_q.get_nowait()
+                        except queue.Empty:
+                            pass
+                    self._utt_q.put(utt)
+        except Exception:
+            self.log.exception("Audio loop failed")
+        finally:
+            try:
+                self._utt_q.put_nowait(_STOP)
+            except queue.Full:
+                pass
+
+    def _stt_worker(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                item = self._utt_q.get(timeout=2.0)
+            except queue.Empty:
+                self.state_machine.check_timeouts()
+                self.stt.unload_if_idle()
+                continue
+            if item is _STOP:
+                break
+            try:
+                res = self.stt.transcribe(np.asarray(item, dtype=np.float32), extra_hotwords=self.cfg.hotwords)
+                if res.text:
+                    reply = self.handle_transcript(res.text)
+                    if reply:
+                        self.log.info("[STT -> %s] %s", res.text, reply)
+            except Exception as exc:
+                self.log.warning("STT execution error: %s", exc)
+                self.chimes.play("error")
+
+    def run_voice(self) -> None:
+        """Start UI, audio stream, and STT worker without busy polling."""
+        apply_thermal_process_priority(self.cfg.hardware.below_normal_priority)
+        self.bus.start()
+        self.orb.start()
+        if self.tray is not None:
+            self.tray.start()
+        self.audio.start()
+        audio_t = threading.Thread(target=self._audio_loop, name="batu-audio", daemon=True)
+        stt_t = threading.Thread(target=self._stt_worker, name="batu-stt", daemon=True)
+        audio_t.start()
+        stt_t.start()
+        self.log.info(
+            "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds)",
+            self.runtime.eco_mode, self.runtime.stt_model_name,
+            self.runtime.free_ram_gb, self.runtime.stt_auto_unload_s,
+        )
+        try:
+            while not self.stop_event.is_set():
+                self.stop_event.wait(0.5)
+        finally:
+            self.shutdown(threads=(audio_t, stt_t))
+
+    def run_text(self) -> None:
+        """Interactive stdin mode for quick testing without a microphone."""
+        self.bus.start()
+        self.state_machine.wake()
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    line = input(f"batu[{self.state_machine.state.value}]> ")
+                except EOFError:
+                    break
+                if line.strip().lower() in ("exit", "quit"):
+                    break
+                out = self.handle_transcript(line)
+                if out:
+                    print(out, flush=True)
+        finally:
+            self.shutdown()
+
+    def shutdown(self, threads: Sequence[threading.Thread] = ()) -> None:
+        self.request_stop()
+        for t in threads:
+            t.join(timeout=2.0)
+        self.audio.stop()
+        self.stt.unload()
+        self.autocorrect.unload()
+        if self.tray is not None:
+            self.tray.stop()
+        self.orb.stop()
+        self.bus.stop()
+        self.memory.close()
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="batu", description="100% offline low-RAM PC voice agent.")
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.yaml")
+    parser.add_argument("--text", action="store_true", help="Interactive text prompt without mic/UI")
+    parser.add_argument("--headless", action="store_true", help="Disable tray/orb/chimes UI")
+    parser.add_argument("--dry-check", action="store_true", help="Check hardware budget & offline model readiness")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    cfg = load_config(args.config)
+    log = _setup_logging(cfg.paths.log_dir)
+    runtime = resolve_runtime_profile(cfg)
+
+    if args.dry_check:
+        model_dir = cfg.paths.models_dir / runtime.stt_model_name
+        silero_ok = (cfg.paths.models_dir / "silero_vad.onnx").is_file()
+        stt_ok = (model_dir / "model.bin").is_file()
+        print(
+            f"Batu Dry-Check | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco Mode: {runtime.eco_mode} | "
+            f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s) | "
+            f"Silero ONNX present={silero_ok}"
+        )
+        return 0
+
+    daemon = BatuDaemon(cfg, runtime=runtime, headless=bool(args.headless or args.text), logger=log)
+
+    def _sig_handler(_signum: int, _frame: Any) -> None:
+        daemon.request_stop()
+
+    for sig in (signal.SIGINT, getattr(signal, "SIGTERM", signal.SIGINT)):
+        try:
+            signal.signal(sig, _sig_handler)
+        except Exception:
+            pass
+
+    if args.text:
+        daemon.run_text()
+    else:
+        daemon.run_voice()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

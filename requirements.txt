@@ -1,22 +1,32 @@
-# Offline voice & Brave browser agent suite ("Batu")
-# Core required packages
+# Batu Offline PC Voice Agent (Zero PyTorch, Zero TFLite, Zero API Keys)
+# Strict runtime footprint: <80 MB idle (SLEEP), <450-550 MB active (INT8 + ONNX)
+
+# Offline STT & ONNX Runtime (CPU INT8, capped threads)
+faster-whisper>=1.0.0,<2.0
+onnxruntime>=1.16.0,<2.0
+huggingface-hub>=0.23.0,<2.0
+
+# Audio capture & numerical DSP (90 Hz HPF + soft-limiter AGC)
 sounddevice>=0.4.6,<1.0
 numpy>=1.24.0,<3.0
+
+# Lightweight wake-word detection (ONNX runtime, zero tflite/torch)
+openwakeword>=0.6.0,<1.0
+
+# Fast deterministic routing, autocorrect & resource monitoring
 rapidfuzz>=3.0.0,<4.0
-playwright>=1.40.0,<2.0
-cryptography>=42.0.0,<52.0
-faster-whisper>=1.0.0,<2.0
+symspellpy>=6.7.0,<7.0
+psutil>=5.9.0,<8.0
+PyYAML>=6.0,<7.0
 
-# Recommended Silero VAD runtime (also bundled with faster-whisper)
-onnxruntime>=1.16.0,<2.0
+# Zero-keyboard PC automation & minimal native tray/orb UI
+pyperclip>=1.8.0,<2.0
+pynput>=1.7.0,<2.0
+pystray>=0.19.0,<1.0
+Pillow>=10.0.0,<14.0
 
-# Optional: alternative VAD (if not using Silero/onnxruntime)
-# webrtcvad-wheels>=2.0.10,<3.0
+# Optional Windows media playback guard (prevents YouTube speaker false wakes)
+pycaw>=20240210; platform_system == "Windows"
 
-# Optional: fast English-only fallback STT
-# vosk>=0.3.45,<0.4
-
-# Optional: offline TTS (Windows also supports SAPI via pywin32; Piper CLI optional)
-# pyttsx3>=2.90,<3.0
-
-# Note: Gemini, Groq (Chat + Whisper STT), and local Ollama use Python stdlib urllib only (no extra package).
+# Unit testing
+pytest>=8.0.0,<10.0

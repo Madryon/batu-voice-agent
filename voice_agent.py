@@ -5972,14 +5972,18 @@ const j=await r.json();document.getElementById('out').textContent=(j.lines||[]).
 
             def do_POST(self) -> None:
                 ctype = self.headers.get("Content-Type", "")
+                n = min(16384, max(0, int(self.headers.get("Content-Length", "0") or 0)))
                 if not self._trusted() or not ctype.startswith("application/json"):
+                    if n > 0:
+                        self.rfile.read(n)
                     self._json(403, {"ok": False, "error": "Forbidden"})
                     return
                 if self.path != "/api/command":
+                    if n > 0:
+                        self.rfile.read(n)
                     self._json(404, {"error": "Not found"})
                     return
                 try:
-                    n = min(16384, max(0, int(self.headers.get("Content-Length", "0"))))
                     raw = self.rfile.read(n)
                     payload = json.loads(raw.decode("utf-8"))
                     cmd = str(payload.get("text", "")).strip()

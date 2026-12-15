@@ -1,46 +1,73 @@
-# Batu — Voice & Multi-Brave Browser Agent
+# Batu — 100% Offline, Low-RAM Windows PC Voice Agent
 
-A lightweight, Python-first browser automation agent supporting **English, Hindi (Devanagari & Romanized), and Hinglish**, multi-tab orchestration, isolated **Brave / Brave Private-with-Tor** browser windows, offline LLM servers, and optional quota-aware Gemini/Groq rotation.
+A modular, zero-API-key, hands-free Windows PC voice agent designed around the modular architecture of OpenJarvis and desktop ergonomics of OpenUltron—engineered to run smoothly inside a **<1 GB free RAM budget** on an **8 GB RAM laptop** (while VS Code and 1080p YouTube run concurrently) with **zero PyTorch, zero TensorFlow, zero cloud APIs, and zero thermal throttling**.
 
-## Key Capabilities
+## Memory, CPU & Thermal Architecture
 
-- **Low Idle Footprint**:
-  - **Lazy browser pool (`BrowserPoolService`)**: Neither Brave nor Chromium launches until your first web/browser command (`--no-lazy-browser` disables lazy start).
-  - **Zero-model fallback**: Starts directly in interactive Text + Lazy Brave mode when `data/models/` has no local speech model.
-  - **Auto-unloading local STT (`LazyUnloadSTT`)**: Unloads local Whisper weights after idle silence (`stt_idle_unload_s = 180.0`).
-- **Multi-Brave & Multi-Tab Control**:
-  - Auto-detects installed Brave (`brave` CDP sessions, `brave-tor` via `--tor`, or Playwright Chromium fallback).
-  - Supports multiple isolated browser windows (`new brave work`, `open brave tor`, `switch browser work`, `list browsers`, `close browser`) and batch tab commands (`open youtube, github and gmail in new tabs`, `list tabs`, `switch to youtube tab`, `close reddit tab`).
-- **Tiered Command Brain**:
-  - **Tier 1 / 1.5**: Fast local regex & fuzzy Hinglish/Hindi/English matcher, voice macros (`when I say X do Y` / `jab main 'X' bolun to Y`), and correction memory.
-  - **PlanCache (`data/plan_cache.json`)**: Replays previously solved natural-language plans with zero API requests.
-  - **Tier 2 (`HybridPlanner`)**: Rotates across `.env` / stored **Gemini** (`gemini-2.5-flash`) -> **Groq** (`llama-3.3-70b-versatile`) -> local **Ollama** (`127.0.0.1:11434`, `keep_alive=2m`, `num_ctx=2048`) -> local **OpenAI-compatible server** (`:8080` / `:1234`) using Python stdlib `urllib` only.
-  - **30 RPM & Daily Guard (`QuotaRotator`)**: Tracks a rolling 60-second window (`API_RPM_LIMIT=28` default) and daily per-key limit (`API_DAILY_LIMIT=1500` default), storing only SHA-256 hashes and masked labels in `data/quota_state.json`.
-- **100% Offline Mode & Local Control Server**:
-  - `--offline` (or `OFFLINE_MODE=1` in `.env`, or `offline mode on`) blocks all external cloud API calls.
-  - `--server` starts a built-in localhost web control console (`http://127.0.0.1:8765`).
-- **Brave Tor Account Assistant ([brave_agent.py](brave_agent.py))**:
-  - Companion script for `brave --tor` sessions with encrypted local `AES-256-GCM` vault (`data/vault.enc`) and explicit pause-and-prompt handling on CAPTCHA/OTP gates.
+| Mode | Active Components | Target Footprint |
+|---|---|---|
+| `SLEEP` (Idle) | Passive `openWakeWord` ONNX + Silero ONNX ready, zero busy-wait loops (`sounddevice` callbacks + blocking `queue.Queue.get`) | **< 80 MB RAM**, **< 3% CPU** |
+| `COMMAND` / `DICTATION` | Lazy-loaded `faster-whisper` (`compute_type="int8"`, `cpu_threads=2`, `num_workers=1`) + `SymSpell` + SQLite FTS5 | **< 450–550 MB RAM**, **RTF < 0.30** |
+| Auto **Eco Mode** (`psutil`) | Engaged automatically if free RAM `< 2.0 GB` -> switches to `tiny.en` INT8 and `90 s` auto-unload (vs `base.en` / `150 s`) | Fits inside tight 8 GB headroom |
 
-## Quick Setup
+- **Audio pipeline (`src/batu/audio/`)**: `90 Hz` IIR high-pass filter strips fan/AC hum, `np.tanh` soft-limiter RMS AGC captures faint whispers safely, `400 ms` `collections.deque` pre-roll preserves soft initial syllables, and spoken **"whisper mode"** drops Silero ONNX VAD threshold from `0.30` -> `0.22` while boosting AGC gain.
+- **Process Priority**: Lowers Windows priority to `BELOW_NORMAL_PRIORITY_CLASS` (`hardware.below_normal_priority: true`) so VS Code and 1080p video remain responsive.
+- **3-Tier Safety Gate (`src/batu/core/registry.py`)**:
+  - **Tier 1 (`SAFE`)**: App open, URL search, folder navigation, FTS5 file search, `git status`, volume/tab navigation.
+  - **Tier 2 (`STATE_CHANGING`)**: Close tab, create folder, close app — logged to SQLite audit trail with undo hints.
+  - **Tier 3 (`DESTRUCTIVE`)**: `shut down pc`, `restart pc`, `sleep pc`, `lock screen`, `run command <cmd>` — locks state machine into `AWAITING_CONFIRM` (orange orb) for `5 s` and executes **only** on spoken `"confirm"`.
 
-```powershell
-pip install -r requirements.txt
-python -m playwright install chromium   # optional if Brave is installed
-copy .env.example .env                  # add GEMINI_API_KEY / GROQ_API_KEY if using APIs
-python voice_agent.py
+## Repository Layout
+
+```text
+batu-voice-agent/
+├── config.yaml                  # Thresholds, app aliases, hotwords, Eco Mode limits
+├── requirements.txt             # Zero-PyTorch Windows dependencies
+├── start_batu.cmd               # Silent one-click pythonw launcher
+├── scripts/
+│   ├── download_models.py       # One-time downloader into ./models/ (<250 MB)
+│   └── benchmark.py             # Offline RTF, idle/peak RAM, CPU & leak profiler
+├── src/batu/
+│   ├── main.py                  # Hardware detection, thermal priority, daemon lifecycle
+│   ├── config.py                # Typed YAML config & Eco Mode resolver
+│   ├── core/                    # EventBus, 3-state machine, SQLite FTS5 memory, 3-tier registry
+│   ├── audio/                   # HPF + tanh AGC + 400ms pre-roll, ONNX openWakeWord + pycaw guard, Silero VAD
+│   ├── stt/                     # Lazy INT8 faster-whisper + idle unload, SymSpell + SQLite learning
+│   ├── router/                  # Deterministic regex + rapidfuzz router + 'and then' chaining
+│   ├── tools/                   # Clipboard dictation, app/web control, stateful FS nav, power & safe CLI
+│   └── ui/                      # pystray icon, static always-on-top status orb, WAV chimes
+└── tests/                       # Headless mocked pytest suite
 ```
 
-## CLI Flags (`voice_agent.py`)
+## Setup & Offline Usage
 
-| Flag | Purpose |
-|---|---|
-| `--text` | Interactive text command prompt (no microphone/STT) |
-| `--offline` | Strict offline mode (disables all Gemini/Groq API calls) |
-| `--server [--port 8765]` | Start built-in localhost control UI & JSON API (`127.0.0.1`) |
-| `--browser auto\|brave\|brave-tor\|chromium` | Select browser backend |
-| `--engine auto\|whisper\|vosk\|groq` | Select speech recognition backend |
-| `--doctor` | Inspect Python packages, mic, Brave/Chromium, `.env`, and local LLMs |
-| `--selftest` | Run non-interactive NLU, safety, quota, and pool checks |
+1. **Install lightweight dependencies** (no PyTorch / TensorFlow):
+   ```powershell
+   pip install -r requirements.txt
+   ```
+2. **One-time offline model setup** (while online, saves strictly into `./models/` under ~125 MB):
+   ```powershell
+   python scripts/download_models.py
+   ```
+3. **Switch off Wi-Fi and verify readiness**:
+   ```powershell
+   set PYTHONPATH=src
+   python -m batu.main --dry-check
+   ```
+4. **Daily silent background launch (Windows)**:
+   Double-click or run:
+   ```powershell
+   start_batu.cmd
+   ```
+   Tray status orb colors: **Gray** = `SLEEP`, **Green** = `COMMAND`, **Blue** = `DICTATION`, **Orange** = `AWAITING_CONFIRM`, **Red** = `MUTED`.
 
-See [docs/QUICKSTART.md](docs/QUICKSTART.md) and [docs/OFFLINE_SETUP.md](docs/OFFLINE_SETUP.md) for detailed instructions.
+## 8 GB RAM / Stress Verification
+
+Run the offline benchmark & unit test suite anytime (works even before downloading models via `--mock`, and benchmarks real INT8 inference automatically once `./models/` is populated):
+
+```powershell
+python -m pytest -v
+python scripts/benchmark.py --cycles 5 --assert-budget
+```
+
+To stress test on an 8 GB Windows laptop, open VS Code and play a 1080p YouTube video, check tray **Pause During Media** or launch `start_batu.cmd`, then verify `scripts/benchmark.py` stays well below `550 MB` active RSS (`<80 MB` idle) and `RTF < 0.30`.
