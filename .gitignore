@@ -3,13 +3,23 @@
 .env.*
 !.env.example
 
-# Runtime state, browser profiles, API keys, vaults, models, logs, and screenshots
+# Offline models, local SQLite databases, runtime data, virtualenvs
+models/
+./models/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+.venv/
+venv/
+env/
 data/
 __pycache__/
 *.py[cod]
 *$py.class
 *.log
 *.tmp
+.pytest_cache/
 
 # IDE and OS metadata
 .vscode/

@@ -1,0 +1,100 @@
+# Batu 100% Offline PC Voice Agent Configuration
+paths:
+  models_dir: "./models"
+  db_path: "./data/batu_memory.db"
+  log_dir: "./data/logs"
+
+hardware:
+  eco_ram_threshold_gb: 2.0      # Auto-engage Eco Mode (tiny.en + 90s unload) if free RAM < 2.0 GB
+  cpu_threads: 2                 # Strict thermal cap for faster-whisper
+  num_workers: 1
+  onnx_intra_op_threads: 2       # Strict thermal cap for ONNX Runtime (VAD + openWakeWord)
+  onnx_inter_op_threads: 1
+  below_normal_priority: true    # Keep UI / VS Code / browser snappy on 8 GB laptops
+
+audio:
+  sample_rate: 16000
+  chunk_samples: 512             # 32 ms frames (native Silero VAD ONNX frame size)
+  channels: 1
+  queue_maxsize: 64
+  highpass_hz: 90.0              # Strip fan / AC low-frequency hum
+  target_rms: 0.12
+  normal_max_gain: 14.0
+  whisper_max_gain: 28.0         # Boosted AGC cap in Whisper Mode
+  preroll_ms: 400                # Preserve quiet initial syllables before VAD trigger
+
+vad:
+  threshold: 0.30                # Sensitive normal Silero VAD threshold
+  whisper_threshold: 0.22        # Extra sensitive threshold when Whisper Mode is active
+  silence_ms: 550
+  min_speech_ms: 192
+  max_utterance_s: 15.0
+
+wake_word:
+  enabled: true
+  phrase: "hey_jarvis"
+  model_name: "hey_jarvis_v0.1.onnx"
+  threshold: 0.50
+  frame_samples: 1280            # 80 ms frame size expected by openWakeWord ONNX
+  cooldown_s: 1.5
+  pause_during_media: true
+  media_guard_pycaw: true        # Optional Windows audio session check
+
+stt:
+  default_model: "base.en"
+  eco_model: "tiny.en"
+  compute_type: "int8"
+  beam_size: 1
+  condition_on_previous_text: false
+  local_files_only: true         # Strictly offline model loading from ./models/
+  auto_unload_s: 150             # Unload INT8 Whisper weights after idle in SLEEP/between commands
+  eco_auto_unload_s: 90
+  command_idle_timeout_s: 15     # Drop COMMAND -> SLEEP after 15s inactivity
+  no_speech_prob_max: 0.70
+  initial_prompt: "open chrome, close app, shut down pc, search youtube, type, start typing, stop typing, whisper mode, confirm, cancel, backspace, new line"
+
+safety:
+  confirm_timeout_s: 5.0         # Tier-3 DESTRUCTIVE confirmation window (say "confirm")
+
+ui:
+  orb_enabled: true
+  tray_enabled: true
+  chimes_enabled: true
+
+filesystem:
+  index_roots:
+    - "~/Desktop"
+    - "~/Documents"
+    - "~/Downloads"
+    - "."
+  max_index_files: 5000
+
+app_aliases:
+  chrome: "chrome.exe"
+  brave: "brave.exe"
+  code: "code"
+  vscode: "code"
+  "vs code": "code"
+  notepad: "notepad.exe"
+  explorer: "explorer.exe"
+  terminal: "wt.exe"
+  cmd: "cmd.exe"
+  calculator: "calc.exe"
+  calc: "calc.exe"
+  paint: "mspaint.exe"
+  settings: "ms-settings:"
+  keyboard: "osk.exe"
+
+hotwords:
+  - "open chrome"
+  - "close app"
+  - "shut down pc"
+  - "cancel shutdown"
+  - "search youtube"
+  - "start typing"
+  - "stop typing"
+  - "whisper mode"
+  - "confirm"
+  - "cancel"
+  - "git status"
+  - "open terminal here"
