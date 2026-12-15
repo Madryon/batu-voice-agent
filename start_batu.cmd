@@ -1,4 +1,6 @@
 @echo off
+REM Batu Voice Agent — Created by Ankit (@Madryon). All Rights Reserved.
+REM Notice: Please take permission from Ankit before modifying or redistributing this repository.
 setlocal
 cd /d "%~dp0"
 set "BATU_HOME=%~dp0"

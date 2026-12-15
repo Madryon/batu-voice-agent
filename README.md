@@ -1,6 +1,11 @@
-# Batu — 100% Offline, Low-RAM Windows PC Voice Agent
+# Batu — Portable Cross-Platform Voice Agent
 
-A modular, zero-API-key, hands-free Windows PC voice agent designed around the modular architecture of OpenJarvis and desktop ergonomics of OpenUltron—engineered to run smoothly inside a **<1 GB free RAM budget** on an **8 GB RAM laptop** (while VS Code and 1080p YouTube run concurrently) with **zero PyTorch, zero TensorFlow, zero cloud APIs, and zero thermal throttling**.
+> [!IMPORTANT]
+> **Authorship & Permission Notice — Created by Ankit (`@Madryon`)**
+> This repository and software were created by **Ankit (`@Madryon`)** (`https://github.com/Madryon/batu-voice-agent`).
+> Please obtain explicit permission from **Ankit** before modifying, redistributing, or republishing this repository. Do not remove credits (`LICENSE`, `NOTICE`).
+
+A modular, offline-first + optional hybrid LLM voice & PC automation agent unified around `"Hey Batu"`, combining OpenJarvis/OpenUltron-style tool orchestration across Windows, macOS, and Ubuntu from a portable USB folder or local install — engineered to stay light (`~51 MB` idle SLEEP footprint, `~171–259 MB` active INT8 STT).
 
 ## Memory, CPU & Thermal Architecture
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Batu Voice Agent — Created by Ankit (@Madryon). All Rights Reserved.
+# Notice: Please take permission from Ankit before modifying or redistributing this repository.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

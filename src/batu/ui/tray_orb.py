@@ -246,7 +246,7 @@ class StatusOrb:
             heard_lbl.pack(fill="x", pady=(0, 2))
 
             out_lbl = tk.Label(
-                body, text="Output: Say 'open whatsapp' or 'type this ...' (drag anywhere)",
+                body, text="Output: Batu by Ankit (@Madryon) — Say 'open whatsapp' or 'type this ...'",
                 bg=glass_bg, fg="#e2e8f0", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=336,
             )
             out_lbl.pack(fill="x", pady=(0, 4))
