@@ -126,31 +126,39 @@ class AudioCaptureStream:
         default_sr = int(dev_info.get("default_samplerate", 0) or 0)
         if default_sr and default_sr not in rates:
             rates.append(default_sr)
+        max_ch = max(1, int(dev_info.get("max_input_channels", 1) or 1))
+        ch_choices = [self._cfg.channels] if min(2, max_ch) == self._cfg.channels else [self._cfg.channels, min(2, max_ch)]
 
         def _callback(indata: np.ndarray, _frames: int, _time_info: Any, status: Any) -> None:
             if status:
                 self._log.debug("Audio status: %s", status)
-            mono = indata[:, 0] if indata.ndim > 1 else indata
+            mono = indata.mean(axis=1) if (indata.ndim > 1 and indata.shape[1] > 1) else (
+                indata[:, 0] if indata.ndim > 1 else indata
+            )
             self._enqueue_raw(mono.copy())
 
         last_exc: Optional[Exception] = None
         for rate in rates:
             blocksize = max(1, int(round(self._cfg.chunk_samples * rate / self._cfg.sample_rate)))
-            try:
-                stream = sd.InputStream(
-                    samplerate=rate,
-                    channels=self._cfg.channels,
-                    dtype="float32",
-                    blocksize=blocksize,
-                    callback=_callback,
-                )
-                stream.start()
-                self._native_rate = rate
-                self._stream = stream
-                return
-            except Exception as exc:
-                last_exc = exc
-        raise RuntimeError(f"Unable to open microphone stream: {last_exc}")
+            for ch in ch_choices:
+                try:
+                    stream = sd.InputStream(
+                        samplerate=rate,
+                        channels=ch,
+                        dtype="float32",
+                        blocksize=blocksize,
+                        callback=_callback,
+                    )
+                    stream.start()
+                    self._native_rate = rate
+                    self._stream = stream
+                    return
+                except Exception as exc:
+                    last_exc = exc
+        raise RuntimeError(
+            f"Unable to open microphone '{self.device_name}': {last_exc}. "
+            "On Windows, verify Settings -> Privacy & security -> Microphone -> 'Let desktop apps access your microphone' is ON."
+        )
 
     def read_chunks(self, stop_event: threading.Event, timeout: float = 0.3) -> Iterator[np.ndarray]:
         """Yield preprocessed 16 kHz float32 chunks via blocking Queue.get (zero CPU spin)."""

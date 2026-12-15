@@ -342,21 +342,33 @@ class BatuDaemon:
         self.orb.start()
         if self.tray is not None:
             self.tray.start()
-        self.audio.start()
-        audio_t = threading.Thread(target=self._audio_loop, name="batu-audio", daemon=True)
-        stt_t = threading.Thread(target=self._stt_worker, name="batu-stt", daemon=True)
-        audio_t.start()
-        stt_t.start()
-        self.log.info(
-            "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds)",
-            self.runtime.eco_mode, self.runtime.stt_model_name,
-            self.runtime.free_ram_gb, self.runtime.stt_auto_unload_s,
-        )
+        threads: tuple[threading.Thread, ...] = ()
         try:
+            try:
+                self.audio.start()
+            except Exception as exc:
+                self.log.error("%s", exc)
+                if sys.stdout is None and platform.system() == "Windows":
+                    try:
+                        import ctypes
+                        ctypes.windll.user32.MessageBoxW(None, str(exc), "Batu Microphone Error", 0x10)
+                    except Exception:
+                        pass
+                raise
+            audio_t = threading.Thread(target=self._audio_loop, name="batu-audio", daemon=True)
+            stt_t = threading.Thread(target=self._stt_worker, name="batu-stt", daemon=True)
+            threads = (audio_t, stt_t)
+            audio_t.start()
+            stt_t.start()
+            self.log.info(
+                "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds)",
+                self.runtime.eco_mode, self.runtime.stt_model_name,
+                self.runtime.free_ram_gb, self.runtime.stt_auto_unload_s,
+            )
             while not self.stop_event.is_set():
                 self.stop_event.wait(0.5)
         finally:
-            self.shutdown(threads=(audio_t, stt_t))
+            self.shutdown(threads=threads)
 
     def run_text(self) -> None:
         """Interactive stdin mode for quick testing without a microphone."""
