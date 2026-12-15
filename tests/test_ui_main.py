@@ -1,0 +1,91 @@
+"""Commit 6 tests: hardware eco-mode, priority capping, chimes, orb colors, and main orchestration."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from batu.config import BatuConfig, HardwareConfig, RuntimeProfile, STTConfig
+from batu.core import AgentState, MemoryStore
+from batu.main import BatuDaemon, apply_thermal_process_priority, main as cli_main
+from batu.stt import WhisperInt8Engine
+from batu.tools import AppsWebToolkit, ClipboardTyper, FilesystemNavigator, SystemCLIToolkit
+from batu.ui import ORB_COLORS, ChimePlayer, StatusOrb
+
+
+def test_hardware_priority_and_dry_check(tmp_path: Path) -> None:
+    niced: list[int] = []
+    fake_proc = SimpleNamespace(nice=lambda v: niced.append(v))
+    ok = apply_thermal_process_priority(True, process_obj=fake_proc, system_name="Linux")
+    assert ok is True and niced == [10]
+    assert cli_main(["--dry-check"]) == 0
+
+
+def test_chimes_and_static_orb_state_colors() -> None:
+    chimes = ChimePlayer(enabled=False)
+    for kind in ("wake", "confirm", "done", "dictation_on", "dictation_off", "sleep", "error"):
+        wav = chimes.get_wav(kind)
+        assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE" and len(wav) > 500
+    assert ORB_COLORS[AgentState.SLEEP] == "#8e9297"
+    assert ORB_COLORS[AgentState.COMMAND] == "#22c55e"
+    assert ORB_COLORS[AgentState.DICTATION] == "#3b82f6"
+    assert ORB_COLORS[AgentState.AWAITING_CONFIRM] == "#f59e0b"
+    assert ORB_COLORS[AgentState.MUTED] == "#ef4444"
+
+    orb = StatusOrb(enabled=False)
+    orb.set_state(AgentState.DICTATION)
+    assert orb.current_color == ORB_COLORS[AgentState.DICTATION]
+
+
+def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> None:
+    pasted: list[str] = []
+    ran: list[list[str]] = []
+    cfg = BatuConfig()
+    mem = MemoryStore(":memory:")
+    fake_stt = WhisperInt8Engine(
+        tmp_path, "tiny.en", STTConfig(), HardwareConfig(),
+        auto_unload_s=90, model_factory=lambda *a, **kw: SimpleNamespace(transcribe=lambda *x, **y: ([], None)),
+    )
+    nav = FilesystemNavigator(memory=mem, initial_dir=tmp_path)
+    apps = AppsWebToolkit(cfg.app_aliases, open_url_fn=lambda _u: True,
+                          run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+    cli = SystemCLIToolkit(nav, run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+    typer = ClipboardTyper(clipboard_get=lambda: "old", clipboard_set=lambda _s: None,
+                           send_hotkey_fn=lambda *_k: None, restore_delay_s=0.0)
+    typer_records: list[str] = []
+    orig_paste = typer.paste_text
+    typer.paste_text = lambda s: (typer_records.append(s), orig_paste(s))[1]  # type: ignore[method-assign]
+
+    daemon = BatuDaemon(
+        cfg,
+        runtime=RuntimeProfile(eco_mode=True, free_ram_gb=1.5, stt_model_name="tiny.en", stt_auto_unload_s=90),
+        headless=True,
+        memory=mem,
+        stt=fake_stt,
+        typer=typer,
+    )
+    daemon.tools.apps_web = apps
+    daemon.tools.system_cli = cli
+    # Re-register patched toolkits cleanly
+    daemon.registry = type(daemon.registry)(memory=mem, bus=daemon.bus)
+    from batu.tools import register_all_tools
+    register_all_tools(daemon.registry, cfg, memory=mem, autocorrect=daemon.autocorrect,
+                       typer=typer, apps_web=apps, navigator=nav, system_cli=cli)
+    try:
+        daemon.state_machine.wake()
+        assert daemon.handle_transcript("whisper mode") == "Whisper Mode ON."
+        assert daemon.audio.whisper_mode is True and daemon.vad.active_threshold == 0.22
+
+        assert daemon.handle_transcript("start typing") == "Dictation mode active."
+        daemon.handle_transcript("hello world")
+        assert len(typer_records) == 1 and "hello world" in typer_records[0]
+
+        assert daemon.handle_transcript("stop typing") == "Command mode active."
+        gate_msg = daemon.handle_transcript("shut down pc")
+        assert "confirm" in gate_msg.lower()
+        assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM
+        daemon.handle_transcript("confirm")
+        assert ran[-1] == ["shutdown", "/s", "/t", "5"]
+    finally:
+        daemon.shutdown()
