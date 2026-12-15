@@ -75,8 +75,10 @@ class STTConfig:
     command_idle_timeout_s: int = 15
     no_speech_prob_max: float = 0.70
     initial_prompt: str = (
-        "open chrome, close app, shut down pc, search youtube, type, "
-        "start typing, stop typing, whisper mode, confirm, cancel, backspace, new line"
+        "open youtube, open brave, open chrome, open browser, go to browser and search, "
+        "open vscode, close vscode, close settings, close claude, close antigravity, "
+        "close browser, shut down pc, search youtube, start typing, stop typing, "
+        "whisper mode, confirm, cancel, exit batu"
     )
 
 
@@ -112,9 +114,19 @@ class BatuConfig:
     app_aliases: Mapping[str, str] = field(default_factory=lambda: {
         "chrome": "chrome.exe",
         "brave": "brave.exe",
+        "edge": "msedge.exe",
+        "browser": "brave.exe",
         "code": "code",
         "vscode": "code",
         "vs code": "code",
+        "vsc": "code",
+        "claude": "claude",
+        "antigravity": "antigravity",
+        "gemini": "https://gemini.google.com",
+        "youtube": "https://www.youtube.com",
+        "google": "https://www.google.com",
+        "github": "https://github.com",
+        "gmail": "https://mail.google.com",
         "notepad": "notepad.exe",
         "explorer": "explorer.exe",
         "terminal": "wt.exe",
@@ -123,12 +135,15 @@ class BatuConfig:
         "calc": "calc.exe",
         "paint": "mspaint.exe",
         "settings": "ms-settings:",
+        "setting": "ms-settings:",
         "keyboard": "osk.exe",
     })
     hotwords: tuple[str, ...] = (
-        "open chrome", "close app", "shut down pc", "cancel shutdown",
-        "search youtube", "start typing", "stop typing", "whisper mode",
-        "confirm", "cancel", "git status", "open terminal here",
+        "open youtube", "open brave", "open chrome", "open browser", "open vscode",
+        "close vscode", "close settings", "close claude", "close antigravity",
+        "close browser", "go to browser and search", "search youtube", "shut down pc",
+        "cancel shutdown", "start typing", "stop typing", "whisper mode",
+        "confirm", "cancel", "git status", "open terminal here", "exit batu",
     )
 
 

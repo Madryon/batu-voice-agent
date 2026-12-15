@@ -55,9 +55,18 @@ class FilesystemNavigator:
         return ToolResult(True, f"Current folder: {self.current_dir}")
 
     def open_folder(self, name: str) -> ToolResult:
-        q = name.strip().lower()
+        raw_q = name.strip().strip("'\"")
+        q = raw_q.lower()
         if not q:
             return ToolResult(False, "Specify a folder name.")
+        shortcut_hit = self._shortcuts().get(q)
+        if shortcut_hit is not None and shortcut_hit.is_dir():
+            self.current_dir = shortcut_hit.resolve()
+            return ToolResult(True, f"Current folder: {self.current_dir}")
+        direct = Path(raw_q).expanduser()
+        if (direct.is_absolute() or "\\" in raw_q or "/" in raw_q) and direct.is_dir():
+            self.current_dir = direct.resolve()
+            return ToolResult(True, f"Current folder: {self.current_dir}")
         subdirs = [d for d in self.current_dir.iterdir() if d.is_dir()]
         names = [d.name.lower() for d in subdirs]
         for idx, nm in enumerate(names):

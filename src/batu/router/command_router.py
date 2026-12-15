@@ -17,7 +17,7 @@ class ParsedStep:
 
 @dataclass(frozen=True)
 class RouteResult:
-    kind: str  # steps | confirm | cancel | mode | whisper | unknown
+    kind: str  # steps | confirm | cancel | mode | whisper | unknown | help | exit
     steps: tuple[ParsedStep, ...] = ()
     reply: str = ""
     mode_delta: Optional[str] = None
@@ -49,24 +49,39 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     # Stateful filesystem commands (must precede generic open <app>)
     (re.compile(r"^(?:go\s+to|open)\s+(?P<target>downloads|desktop|documents|docs|projects|home)$", re.I),
      "fs_goto", {}),
-    (re.compile(r"^open\s+folder\s+(?P<name>.+)$", re.I), "fs_open_folder", {}),
+    (re.compile(r"^open\s+(?:folder|directory)\s+(?P<name>.+)$", re.I), "fs_open_folder", {}),
+    (re.compile(r"^(?:show\s+(?:current\s+)?(?:folder|directory)|open\s+(?:(?:this|current|the|any)\s+)?(?:folder|directory)(?:\s+in\s+(?:my\s+)?system)?|open\s+file\s+explorer)$", re.I),
+     "fs_show_current", {}),
     (re.compile(r"^create\s+folder\s+(?P<name>.+)$", re.I), "fs_mkdir", {}),
     (re.compile(r"^open\s+(?P<target>.+?)\s+in\s+(?:vs\s*code|vscode|code)$", re.I), "fs_open_vscode", {}),
     (re.compile(r"^find\s+file\s+(?P<query>.+)$", re.I), "fs_find", {}),
-    # Direct web URL searches (must precede open <app>)
-    (re.compile(r"^open\s+youtube\s+and\s+search\s+(?:for\s+)?(?P<query>.+)$", re.I),
-     "web_search", {"engine": "youtube"}),
-    (re.compile(r"^search\s+(?P<engine>youtube|github|google)\s+(?:for\s+)?(?P<query>.+)$", re.I),
+    # Browser + site / web searches (must precede generic open <app> and generic search <query>)
+    (re.compile(
+        r"^(?:open|go\s+to|launch|visit)\s+(?P<browser>browser|brave|chrome|edge)\s+(?:and\s+)?"
+        r"(?:open|go\s+to|visit|search(?:\s+for)?)\s+"
+        r"(?P<name>youtube|you\s+tube|google|github|gmail|chatgpt|gemini|reddit|wikipedia)$",
+        re.I,
+    ), "open_app", {}),
+    (re.compile(
+        r"^(?:open|go\s+to|launch)\s+(?P<browser>browser|brave|chrome|edge)\s+(?:and\s+)?search\s+"
+        r"(?:(?P<engine>youtube|github|google|duckduckgo|bing)\s+(?:for\s+)?)?(?P<query>.+)$",
+        re.I,
+    ), "web_search", {"engine": "google"}),
+    (re.compile(r"^(?:open|go\s+to|launch)\s+(?P<engine>youtube|google|github)\s+(?:and\s+)?search\s+(?:for\s+)?(?P<query>.+)$", re.I),
      "web_search", {}),
-    (re.compile(r"^search\s+(?:for\s+)?(?P<query>.+)$", re.I),
+    (re.compile(r"^open\s+search(?:\s+bar)?$", re.I),
+     "open_app", {"name": "google"}),
+    (re.compile(r"^search\s+(?P<engine>youtube|github|google|duckduckgo|bing)\s+(?:for\s+)?(?P<query>.+)$", re.I),
+     "web_search", {}),
+    (re.compile(r"^(?:search|google|look\s+up)\s+(?:(?:the\s+web|online)\s+)?(?:for\s+)?(?P<query>.+)$", re.I),
      "web_search", {"engine": "google"}),
-    # Tabs / close app
+    # Tabs / close app / exit app
     (re.compile(r"^close\s+(?:this\s+|the\s+|current\s+)?tab$", re.I),
      "hotkey_action", {"action": "close_tab"}),
-    (re.compile(r"^close\s+(?:(?:this|the|current|active)\s+)?(?:app|application|window)$", re.I),
+    (re.compile(r"^(?:close|exit|quit)\s+(?:(?:this|the|current|active)\s+)?(?:app|application|window)$", re.I),
      "close_app", {"name": ""}),
-    (re.compile(r"^close\s+(?P<name>.+)$", re.I), "close_app", {}),
-    (re.compile(r"^(?:open|launch|start)\s+(?P<name>.+)$", re.I), "open_app", {}),
+    (re.compile(r"^(?:close|exit|quit|kill)\s+(?P<name>.+)$", re.I), "close_app", {}),
+    (re.compile(r"^(?:open|launch|start|go\s+to|visit)\s+(?P<name>.+)$", re.I), "open_app", {}),
 )
 
 _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
@@ -79,6 +94,8 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "copy": ("dictation_edit", {"action": "copy"}),
     "paste": ("dictation_edit", {"action": "paste"}),
     "open keyboard": ("dictation_edit", {"action": "open_keyboard"}),
+    "new tab": ("hotkey_action", {"action": "new_tab"}),
+    "open address bar": ("hotkey_action", {"action": "address_bar"}),
     "next tab": ("hotkey_action", {"action": "next_tab"}),
     "previous tab": ("hotkey_action", {"action": "prev_tab"}),
     "switch window": ("hotkey_action", {"action": "switch_window"}),
@@ -107,10 +124,24 @@ _EXIT_SET = frozenset(("exit batu", "quit batu", "close batu", "stop listening",
 _HELP_SET = frozenset(("help", "what can you do", "list commands", "show commands"))
 _WAKE_SET = frozenset(("hello batu", "hey batu", "hi batu", "hey jarvis", "wake up"))
 
+_FILLER_PREFIX_RE = re.compile(
+    r"^(?:uh+|um+|ah+|oh+|ok(?:ay)?|well|like|so|now|please|"
+    r"hey\s+jarvis|hey\s+batu|hello\s+batu|batu|"
+    r"i\s+said(?:\s+to)?|i\s+want(?:\s+you)?\s+to|"
+    r"could\s+you(?:\s+please)?|can\s+you(?:\s+please)?|"
+    r"would\s+you(?:\s+please)?|just)\b[,:\s]*",
+    re.IGNORECASE,
+)
+
 
 def _clean_utterance(text: str) -> str:
-    cleaned = re.sub(r"^(?:hey\s+jarvis|hey\s+batu|batu|please)\s*[, ]+", "", text.strip(), flags=re.I)
-    return cleaned.strip(" .!?,")
+    out = text.strip(" .!?,")
+    for _ in range(3):
+        nxt = _FILLER_PREFIX_RE.sub("", out).strip(" .!?,")
+        if not nxt or nxt == out:
+            break
+        out = nxt
+    return out
 
 
 class CommandRouter:
@@ -177,9 +208,9 @@ class CommandRouter:
             return RouteResult(
                 kind="help",
                 reply=(
-                    "Commands: open <app> | close <app> | search <q> | open youtube and search <q> | "
-                    "open desktop/downloads | list files | find file <q> | start typing / stop typing | "
-                    "whisper mode | git status | shut down pc (say confirm) | exit batu"
+                    "Commands: open <app|youtube|browser> | close <app|settings|vscode|claude|antigravity> | "
+                    "go to browser and search <q> | open desktop/downloads | list files | find file <q> | "
+                    "start typing / stop typing | whisper mode | git status | shut down pc | exit batu"
                 ),
                 raw=raw,
             )

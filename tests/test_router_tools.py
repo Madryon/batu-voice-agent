@@ -92,3 +92,112 @@ def test_tools_filesystem_web_search_and_safety_gates(tmp_path: Path) -> None:
     assert reg.execute_or_gate("cancel_shutdown", {}, sm).ok is True
     assert ran[-1][0] == ["shutdown", "/a"] and ran[-1][1].get("shell") is False
     mem.close()
+
+
+def test_router_filler_browser_sites_and_close_variants() -> None:
+    router = CommandRouter()
+
+    for phrase, expected_tool, expected_arg_key, expected_val in (
+        ("can you open youtube?", "open_app", "name", "youtube"),
+        ("i said open brave", "open_app", "name", "brave"),
+        ("like, can you open graves?", "open_app", "name", "graves"),
+        ("now, close setting", "close_app", "name", "setting"),
+        ("uh, exit VS code", "close_app", "name", "VS code"),
+        ("close claude", "close_app", "name", "claude"),
+        ("close antigravity", "close_app", "name", "antigravity"),
+        ("open browser and search youtube", "open_app", "name", "youtube"),
+        ("go to browser and search python tutorials", "web_search", "query", "python tutorials"),
+        ("open brave and search youtube for chill music", "web_search", "query", "chill music"),
+        ("open any folder", "fs_show_current", None, None),
+    ):
+        res = router.route(phrase)
+        assert res.kind == "steps", f"Failed routing: {phrase} -> {res}"
+        assert res.steps[0].tool == expected_tool
+        if expected_arg_key is not None:
+            assert res.steps[0].args[expected_arg_key] == expected_val
+
+    # Ensure wake/exit control sets stay intact with filler normalization
+    assert router.route("hello batu").kind == "mode"
+    assert router.route("exit batu").kind == "exit"
+
+
+def test_apps_web_sites_pwa_close_settings_vscode_and_explorer_safety() -> None:
+    urls: list[str] = []
+    closed_hwnds: list[int] = []
+    killed: list[list[str]] = []
+
+    windows = [
+        (101, "Claude", "Chrome_WidgetWin_1", "chrome.exe"),
+        (102, "YouTube - Brave", "Chrome_WidgetWin_1", "brave.exe"),
+        (103, "settings.py - Visual Studio Code", "Chrome_WidgetWin_1", "Code.exe"),
+        (104, "Projects", "CabinetWClass", "explorer.exe"),
+        (105, "Program Manager", "Progman", "explorer.exe"),
+        (106, "Settings", "ApplicationFrameWindow", "ApplicationFrameHost.exe"),
+        (107, "Antigravity - Workspace", "Chrome_WidgetWin_1", "Antigravity.exe"),
+    ]
+    procs_state = [
+        [
+            (10, "chrome.exe"),
+            (11, "brave.exe"),
+            (12, "Code.exe"),
+            (13, "SystemSettings.exe"),
+            (14, "Antigravity.exe"),
+            (15, "explorer.exe"),
+        ]
+    ]
+
+    def fake_run(argv: list[str], **_kw: object) -> SimpleNamespace:
+        killed.append(list(argv))
+        # Simulate taskkill terminating matching target image name
+        if len(argv) >= 4 and "/IM" in argv:
+            im = argv[argv.index("/IM") + 1].lower()
+            procs_state[0] = [(pid, nm) for pid, nm in procs_state[0] if nm.lower() != im]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    apps = AppsWebToolkit(
+        BatuConfig().app_aliases,
+        open_url_fn=lambda u: (urls.append(u), True)[1],
+        run_fn=fake_run,
+        win_list_fn=lambda: windows,
+        win_close_fn=lambda hwnd: (closed_hwnds.append(hwnd), True)[1],
+        proc_list_fn=lambda: procs_state[0],
+        sleep_fn=lambda _s: None,
+    )
+
+    # 1. Website & phonetic site open
+    assert apps.open_app("youtube").ok is True
+    assert urls[-1] == "https://www.youtube.com"
+    assert apps.open_app("github dot com").ok is True
+    assert urls[-1] == "https://github.com"
+
+    # 2. Closing Claude PWA closes only hwnd 101, NEVER kills chrome.exe
+    r_claude = apps.close_app("cloud")
+    assert r_claude.ok is True
+    assert closed_hwnds == [101]
+    assert any(nm == "chrome.exe" for _, nm in procs_state[0])
+
+    # 3. Closing Settings terminates SystemSettings.exe (and closes Settings window 106), leaves Code.exe untouched
+    closed_hwnds.clear()
+    r_settings = apps.close_app("setting")
+    assert r_settings.ok is True
+    assert 106 in closed_hwnds and 103 not in closed_hwnds
+    assert not any(nm == "SystemSettings.exe" for _, nm in procs_state[0])
+    assert any(nm == "Code.exe" for _, nm in procs_state[0])
+
+    # 4. Closing Explorer closes ONLY folder window 104, never Progman 105 and never taskkills explorer.exe
+    closed_hwnds.clear()
+    r_exp = apps.close_app("explorer")
+    assert r_exp.ok is True
+    assert closed_hwnds == [104]
+    assert not any("explorer.exe" in " ".join(cmd).lower() for cmd in killed)
+
+    # 5. Closing VS Code and Antigravity force-kills remaining processes cleanly
+    assert apps.close_app("vsc").ok is True
+    assert not any(nm == "Code.exe" for _, nm in procs_state[0])
+    assert apps.close_app("antigravity").ok is True
+    assert not any(nm == "Antigravity.exe" for _, nm in procs_state[0])
+
+    # 6. Truthful failure when an app is not running
+    r_missing = apps.close_app("vscode")
+    assert r_missing.ok is False and "not currently running" in r_missing.message.lower()
+
