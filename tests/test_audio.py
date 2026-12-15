@@ -114,3 +114,33 @@ def test_wake_word_onnx_and_media_guard(tmp_path: Path) -> None:
     assert detector.accept_chunk(chunk) is False  # Blocked while media pause active
     guard.set_manual_pause(False)
     assert detector.accept_chunk(chunk) is True
+
+
+def test_silero_v6_dynamic_shape_with_576_context() -> None:
+    class _FakeInV6:
+        def __init__(self, name: str, shape: list[object]) -> None:
+            self.name = name
+            self.shape = shape
+
+    captured: dict[str, tuple[int, ...]] = {}
+
+    class _FakeOrtV6:
+        def get_inputs(self) -> list[_FakeInV6]:
+            return [
+                _FakeInV6("input", ["seq_len", 576]),
+                _FakeInV6("h", [1, 1, 128]),
+                _FakeInV6("c", [1, 1, 128]),
+            ]
+
+        def run(self, _out: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            captured["input"] = feed["input"].shape
+            captured["h"] = feed["h"].shape
+            captured["c"] = feed["c"].shape
+            assert "sr" not in feed
+            return [np.array([[0.35]], dtype=np.float32), feed["h"], feed["c"]]
+
+    vad = SileroOnnxVAD(Path("v6.onnx"), threshold=0.30, session_factory=lambda _p: _FakeOrtV6())
+    voiced, prob = vad.is_speech(np.full(512, 0.05, dtype=np.float32))
+    assert voiced is True and prob > 0.30
+    assert captured == {"input": (1, 576), "h": (1, 1, 128), "c": (1, 1, 128)}
+

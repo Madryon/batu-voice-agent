@@ -62,10 +62,11 @@ def _setup_logging(log_dir: Path, level: str = "INFO") -> logging.Logger:
             log_dir / "batu.log", maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
         )
         fh.setFormatter(fmt)
-        sh = logging.StreamHandler(sys.stdout)
-        sh.setFormatter(fmt)
         logger.addHandler(fh)
-        logger.addHandler(sh)
+        if sys.stdout is not None:
+            sh = logging.StreamHandler(sys.stdout)
+            sh.setFormatter(fmt)
+            logger.addHandler(sh)
     return logger
 
 

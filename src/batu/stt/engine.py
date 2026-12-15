@@ -144,13 +144,21 @@ class WhisperInt8Engine:
         with self._lock:
             model = self._ensure_loaded()
             self._last_used = self._time()
-            segs_iter, _info = model.transcribe(
-                arr,
-                beam_size=self._stt.beam_size,
-                condition_on_previous_text=self._stt.condition_on_previous_text,
-                initial_prompt=prompt or None,
-                vad_filter=False,
-            )
+            tx_kwargs: dict[str, Any] = {
+                "beam_size": self._stt.beam_size,
+                "condition_on_previous_text": self._stt.condition_on_previous_text,
+                "initial_prompt": prompt or None,
+                "vad_filter": False,
+                "without_timestamps": True,
+            }
+            if self._model_name.endswith(".en"):
+                tx_kwargs["language"] = "en"
+            try:
+                segs_iter, _info = model.transcribe(arr, **tx_kwargs)
+            except TypeError:
+                tx_kwargs.pop("without_timestamps", None)
+                tx_kwargs.pop("language", None)
+                segs_iter, _info = model.transcribe(arr, **tx_kwargs)
             segs = list(segs_iter)
             self._last_used = self._time()
 

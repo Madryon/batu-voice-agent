@@ -124,7 +124,16 @@ def test_full_end_to_end_pipeline_wake_learn_dictate_confirm_sleep(tmp_path: Pat
 
 
 def test_benchmark_profiler_mock_within_budget() -> None:
-    stats = run_benchmark(cycles=3, duration_s=1.0, use_mock=True, assert_budget=True)
-    assert stats["idle_sleep_mb"] < 80.0
-    assert stats["peak_active_mb"] < 550.0
-    assert stats["avg_rtf"] < 0.30
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parent.parent
+    proc = subprocess.run(
+        [sys.executable, str(root / "scripts" / "benchmark.py"), "--mock", "--cycles", "3", "--assert-budget"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    assert "Idle=" in proc.stdout and "Steady RTF=" in proc.stdout

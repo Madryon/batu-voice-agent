@@ -32,12 +32,31 @@ class SileroOnnxVAD:
         self._log = logger or logging.getLogger(__name__)
         self._sess: Any = None
         self._input_names: set[str] = set()
+        self._needs_ctx = False
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
         self._h = np.zeros((2, 1, 64), dtype=np.float32)
         self._c = np.zeros((2, 1, 64), dtype=np.float32)
         self._ctx = np.zeros((1, 64), dtype=np.float32)
         self.available = False
         self._init_session(intra_op_threads, inter_op_threads, session_factory)
+
+    def _configure_shapes(self) -> None:
+        meta = {i.name: getattr(i, "shape", ()) or () for i in self._sess.get_inputs()}
+        self._input_names = set(meta)
+        in_shape = meta.get("input", ())
+        in_cols = in_shape[-1] if len(in_shape) >= 2 and isinstance(in_shape[-1], int) else 0
+        self._needs_ctx = ("state" in self._input_names) or (in_cols == 576)
+
+        def _alloc(name: str, fallback: tuple[int, ...]) -> np.ndarray:
+            raw = meta.get(name)
+            if not raw:
+                return np.zeros(fallback, dtype=np.float32)
+            dims = tuple(int(d) if isinstance(d, int) and d > 0 else 1 for d in raw)
+            return np.zeros(dims, dtype=np.float32)
+
+        self._state = _alloc("state", (2, 1, 128))
+        self._h = _alloc("h", (2, 1, 64))
+        self._c = _alloc("c", (2, 1, 64))
 
     def _init_session(
         self,
@@ -47,7 +66,7 @@ class SileroOnnxVAD:
     ) -> None:
         if session_factory is not None:
             self._sess = session_factory(self._path)
-            self._input_names = {i.name for i in self._sess.get_inputs()}
+            self._configure_shapes()
             self.available = True
             return
         if not self._path.is_file():
@@ -59,7 +78,7 @@ class SileroOnnxVAD:
             opts.intra_op_num_threads = max(1, int(intra_op_threads))
             opts.inter_op_num_threads = max(1, int(inter_op_threads))
             self._sess = ort.InferenceSession(str(self._path), sess_options=opts, providers=["CPUExecutionProvider"])
-            self._input_names = {i.name for i in self._sess.get_inputs()}
+            self._configure_shapes()
             self.available = True
         except Exception as exc:
             self._log.warning("Silero ONNX init failed (%s); using RMS fallback.", exc)
@@ -80,36 +99,31 @@ class SileroOnnxVAD:
         self._ctx.fill(0.0)
 
     def speech_prob(self, chunk_f32: np.ndarray) -> float:
-        """Compute speech probability [0, 1] for one 512-sample 16 kHz frame."""
+        """Compute speech probability [0, 1] for one 512-sample 16 kHz frame (Silero v4/v5/v6)."""
         x = np.asarray(chunk_f32, dtype=np.float32).reshape(1, -1)
         if not self.available or self._sess is None:
             rms = float(np.sqrt(np.mean(np.square(x))))
             return min(1.0, rms / 0.03)
+        x_in = np.concatenate((self._ctx, x), axis=1) if (self._needs_ctx and x.shape[1] == 512) else x
+        feed: dict[str, Any] = {"input": x_in}
+        if "sr" in self._input_names:
+            feed["sr"] = np.array(self._sr, dtype=np.int64)
         if "state" in self._input_names:
-            x_ctx = np.concatenate((self._ctx, x), axis=1) if x.shape[1] == 512 else x
-            feed = {
-                "input": x_ctx,
-                "state": self._state,
-                "sr": np.array(self._sr, dtype=np.int64),
-            }
+            feed["state"] = self._state
             outs = self._sess.run(None, feed)
             prob = float(np.asarray(outs[0]).reshape(-1)[0])
             if len(outs) > 1:
                 self._state = np.asarray(outs[1], dtype=np.float32)
-            if x.shape[1] >= 64:
-                self._ctx = x[:, -64:]
-            return prob
-        feed = {
-            "input": x,
-            "sr": np.array(self._sr, dtype=np.int64),
-            "h": self._h,
-            "c": self._c,
-        }
-        outs = self._sess.run(None, feed)
-        prob = float(np.asarray(outs[0]).reshape(-1)[0])
-        if len(outs) >= 3:
-            self._h = np.asarray(outs[1], dtype=np.float32)
-            self._c = np.asarray(outs[2], dtype=np.float32)
+        else:
+            feed["h"] = self._h
+            feed["c"] = self._c
+            outs = self._sess.run(None, feed)
+            prob = float(np.asarray(outs[0]).reshape(-1)[0])
+            if len(outs) >= 3:
+                self._h = np.asarray(outs[1], dtype=np.float32)
+                self._c = np.asarray(outs[2], dtype=np.float32)
+        if self._needs_ctx and x.shape[1] >= 64:
+            self._ctx = x[:, -64:]
         return prob
 
     def is_speech(self, chunk_f32: np.ndarray) -> tuple[bool, float]:

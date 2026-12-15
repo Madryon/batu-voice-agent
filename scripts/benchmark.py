@@ -71,13 +71,20 @@ def run_benchmark(
     hpf = HighPassFilter(cfg.audio.highpass_hz, cfg.audio.sample_rate)
 
     sample_n = int(cfg.audio.sample_rate * duration_s)
-    t = np.arange(sample_n, dtype=np.float32) / cfg.audio.sample_rate
-    synthetic = (0.04 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    rng = np.random.default_rng(42)
+    synthetic = (0.012 * rng.standard_normal(sample_n)).astype(np.float32)
+
+    # Warm cold load once so steady-state RTF reflects real speech latency separately from init
+    t_warm = time.perf_counter()
+    res_warm = stt.transcribe(synthetic, extra_hotwords=cfg.hotwords)
+    if res_warm.text:
+        autocorrect.correct(res_warm.text)
+    cold_load_s = time.perf_counter() - t_warm
 
     tracemalloc.start()
     snap_start = tracemalloc.take_snapshot()
     rtfs: list[float] = []
-    peak_active_mb = idle_sleep_mb
+    peak_active_mb = _rss_mb()
 
     try:
         for _ in range(max(1, cycles)):
@@ -108,6 +115,7 @@ def run_benchmark(
     stats = {
         "mode_mock": 1.0 if auto_mock else 0.0,
         "idle_sleep_mb": round(idle_sleep_mb, 2),
+        "cold_load_s": round(cold_load_s, 3),
         "peak_active_mb": round(peak_active_mb, 2),
         "post_unload_mb": round(post_unload_mb, 2),
         "avg_rtf": round(avg_rtf, 4),
@@ -116,9 +124,9 @@ def run_benchmark(
     }
     print(
         f"Batu Benchmark ({'mock' if auto_mock else runtime.stt_model_name}, cycles={cycles}) | "
-        f"Idle={stats['idle_sleep_mb']} MB | Peak={stats['peak_active_mb']} MB | "
-        f"Post-Unload={stats['post_unload_mb']} MB | Avg RTF={stats['avg_rtf']:.4f} | "
-        f"CPU={stats['cpu_percent']}% | Heap Delta={stats['python_heap_growth_kb']} KB"
+        f"Idle={stats['idle_sleep_mb']} MB | ColdLoad={stats['cold_load_s']}s | "
+        f"Peak={stats['peak_active_mb']} MB | Post-Unload={stats['post_unload_mb']} MB | "
+        f"Steady RTF={stats['avg_rtf']:.4f} | CPU={stats['cpu_percent']}% | Heap Delta={stats['python_heap_growth_kb']} KB"
     )
     if assert_budget:
         assert stats["idle_sleep_mb"] < 80.0, f"Idle RAM exceeded 80 MB: {stats['idle_sleep_mb']}"
