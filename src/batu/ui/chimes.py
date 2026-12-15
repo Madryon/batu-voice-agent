@@ -1,12 +1,16 @@
-"""Zero-dependency procedural 50 ms WAV feedback chimes."""
+"""Zero-dependency procedural WAV chimes & low-RAM offline Windows SAPI speech feedback."""
 from __future__ import annotations
 
 import array
 import io
+import logging
 import math
 import platform
+import queue
+import threading
+import time
 import wave
-from typing import Mapping, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 
 def synthesize_tone_wav(notes: Sequence[tuple[float, int]], sample_rate: int = 16000) -> bytes:
@@ -60,3 +64,140 @@ class ChimePlayer:
             winsound.PlaySound(wav, winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
         except Exception:
             pass
+
+
+_TTS_STOP = object()
+
+
+class SpeechSpeaker:
+    """Offline Windows SAPI voice feedback worker with acoustic-echo suppression guard."""
+
+    def __init__(
+        self,
+        enabled: bool = True,
+        echo_tail_s: float = 0.28,
+        speak_fn: Optional[Callable[[str], None]] = None,
+        logger: Optional[logging.Logger] = None,
+    ) -> None:
+        self.enabled = bool(enabled)
+        self._echo_tail_s = max(0.0, float(echo_tail_s))
+        self._speak_fn = speak_fn
+        self._log = logger or logging.getLogger(__name__)
+        self._is_win = platform.system() == "Windows"
+        self._q: queue.Queue[Any] = queue.Queue(maxsize=4)
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self._speaking_now = False
+        self._speaking_until = 0.0
+
+    @property
+    def is_speaking(self) -> bool:
+        with self._lock:
+            return self._speaking_now or time.monotonic() < self._speaking_until
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+        if not self.enabled:
+            self._drain_queue()
+
+    def _drain_queue(self) -> None:
+        while True:
+            try:
+                item = self._q.get_nowait()
+                if item is _TTS_STOP:
+                    self._q.put_nowait(_TTS_STOP)
+                    break
+            except queue.Empty:
+                break
+
+    def _ensure_started(self) -> None:
+        if self._thread is not None:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, name="batu-tts", daemon=True)
+        self._thread.start()
+
+    def say(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if not self.enabled or not clean:
+            return
+        if self._speak_fn is not None:
+            with self._lock:
+                self._speaking_now = True
+            try:
+                self._speak_fn(clean)
+            finally:
+                with self._lock:
+                    self._speaking_now = False
+                    self._speaking_until = time.monotonic() + self._echo_tail_s
+            return
+        if not self._is_win:
+            return
+        self._ensure_started()
+        # Keep only the latest message so spoken prompts never lag behind
+        self._drain_queue()
+        with self._lock:
+            self._speaking_until = max(self._speaking_until, time.monotonic() + 0.6)
+        try:
+            self._q.put_nowait(clean)
+        except queue.Full:
+            pass
+
+    def _worker(self) -> None:
+        com = None
+        voice = None
+        try:
+            import pythoncom  # type: ignore[import-not-found]
+            import win32com.client  # type: ignore[import-not-found]
+            com = pythoncom
+            com.CoInitialize()
+            voice = win32com.client.Dispatch("SAPI.SpVoice")
+            voice.Rate = 1
+        except Exception as exc:
+            self._log.debug("Windows SAPI voice unavailable: %s", exc)
+            voice = None
+
+        try:
+            while not self._stop.is_set():
+                try:
+                    item = self._q.get(timeout=0.4)
+                except queue.Empty:
+                    continue
+                if item is _TTS_STOP or self._stop.is_set():
+                    break
+                if voice is None or not self.enabled:
+                    continue
+                with self._lock:
+                    self._speaking_now = True
+                try:
+                    voice.Speak(str(item), 0)
+                except Exception as exc:
+                    self._log.debug("TTS speak error: %s", exc)
+                finally:
+                    with self._lock:
+                        self._speaking_now = False
+                        self._speaking_until = time.monotonic() + self._echo_tail_s
+        finally:
+            if voice is not None:
+                try:
+                    voice.Speak("", 2)
+                except Exception:
+                    pass
+                voice = None
+            if com is not None:
+                try:
+                    com.CoUninitialize()
+                except Exception:
+                    pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._drain_queue()
+        try:
+            self._q.put_nowait(_TTS_STOP)
+        except queue.Full:
+            pass
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None

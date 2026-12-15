@@ -201,3 +201,39 @@ def test_apps_web_sites_pwa_close_settings_vscode_and_explorer_safety() -> None:
     r_missing = apps.close_app("vscode")
     assert r_missing.ok is False and "not currently running" in r_missing.message.lower()
 
+    # 7. Gemini, WhatsApp, and "close" / "close it" tracking last opened app/PWA
+    windows.extend([
+        (201, "(3) WhatsApp Web", "Chrome_WidgetWin_1", "brave.exe"),
+        (202, "Gemini", "Chrome_WidgetWin_1", "Gemini.exe"),
+    ])
+    procs_state[0].append((20, "Gemini.exe"))
+    closed_hwnds.clear()
+    assert apps.open_app("whatsapp").ok is True
+    assert apps.close_app("it").ok is True
+    assert 201 in closed_hwnds
+
+    closed_hwnds.clear()
+    assert apps.open_app("gemini").ok is True
+    assert apps.close_app("jamini").ok is True
+    assert not any(nm == "Gemini.exe" for _, nm in procs_state[0])
+
+    # Router checks for open/close gemini, whatsapp, close, turn off pc, voice toggle & ping
+    router = CommandRouter()
+    assert router.route("open gemini").steps[0].tool == "open_app"
+    assert router.route("close gemini").steps[0].args["name"] == "gemini"
+    assert router.route("open whatsapp").steps[0].args["name"] == "whatsapp"
+    assert router.route("close").steps[0].tool == "close_app"
+    assert router.route("close").steps[0].args["name"] == "it"
+    assert router.route("turn off the pc").steps[0].tool == "system_power"
+    assert router.route("shutdown my pc").steps[0].args["action"] == "shutdown"
+    assert router.route("are you listening").kind == "ping"
+    assert router.route("voice feedback off").kind == "voice_feedback"
+    from batu.main import _extract_spoken_digits, _match_wake_phrase
+    assert _extract_spoken_digits("1828") == "1828"
+    assert _extract_spoken_digits("18 28") == "1828"
+    assert _extract_spoken_digits("one eight two eight") == "1828"
+    assert _extract_spoken_digits("eighteen twenty eight") == "1828"
+    assert _extract_spoken_digits("yes 1828") == "1828"
+    assert _match_wake_phrase("hey batu, open youtube", "hey_batu") == (True, "open youtube")
+    assert _match_wake_phrase("hey jarvis", "hey_batu") == (False, "")
+

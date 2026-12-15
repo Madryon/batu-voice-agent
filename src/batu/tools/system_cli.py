@@ -89,7 +89,7 @@ def register_system_cli_tools(registry: ToolRegistry, cli: SystemCLIToolkit) -> 
         "PC shutdown, restart, sleep, or lock screen",
         RiskTier.DESTRUCTIVE,
         lambda a: cli.system_power(str(a.get("action", ""))),
-        confirm_prompt="Confirm PC {action}? Say 'confirm' within 5s.",
+        confirm_prompt="Confirm PC {action}? Say passcode or 'confirm'.",
         arg_keys=("action",),
     )
     registry.register(

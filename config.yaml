@@ -33,8 +33,8 @@ vad:
 wake_word:
   enabled: true
   start_asleep: false            # Start active in COMMAND mode on launch; drops to SLEEP when idle
-  phrase: "hey_jarvis"
-  model_name: "hey_jarvis_v0.1.onnx"
+  phrase: "hey_batu"
+  model_name: "hey_batu.onnx"
   threshold: 0.35
   frame_samples: 1280            # 80 ms frame size expected by openWakeWord ONNX
   cooldown_s: 1.5
@@ -52,15 +52,17 @@ stt:
   eco_auto_unload_s: 90
   command_idle_timeout_s: 45     # Drop COMMAND -> SLEEP after 45s inactivity
   no_speech_prob_max: 0.70
-  initial_prompt: "open youtube, open brave, open chrome, open browser, go to browser and search, open vscode, close vscode, close settings, close claude, close antigravity, close browser, shut down pc, search youtube, start typing, stop typing, whisper mode, confirm, cancel, exit batu"
+  initial_prompt: "hey batu, open gemini, close gemini, open whatsapp, open youtube, open brave, open chrome, open browser, go to browser and search, open vscode, close vscode, close settings, close claude, close antigravity, shut down pc, turn off pc, 1828, start typing, stop typing, whisper mode, confirm, cancel, exit batu"
 
 safety:
-  confirm_timeout_s: 5.0         # Tier-3 DESTRUCTIVE confirmation window (say "confirm")
+  confirm_timeout_s: 15.0        # Tier-3 DESTRUCTIVE confirmation window (say passcode / confirm)
+  shutdown_passcode: "1828"      # Spoken passcode required for shutdown / restart
 
 ui:
   orb_enabled: true
   tray_enabled: true
   chimes_enabled: true
+  voice_feedback: true           # Offline Windows SAPI voice ("I am listening", passcode prompt)
 
 filesystem:
   index_roots:
@@ -81,7 +83,9 @@ app_aliases:
   vsc: "code"
   claude: "claude"
   antigravity: "antigravity"
-  gemini: "https://gemini.google.com"
+  gemini: "gemini"
+  whatsapp: "whatsapp"
+  "whatsapp web": "whatsapp"
   youtube: "https://www.youtube.com"
   google: "https://www.google.com"
   github: "https://github.com"
@@ -98,6 +102,10 @@ app_aliases:
   keyboard: "osk.exe"
 
 hotwords:
+  - "hey batu"
+  - "open gemini"
+  - "close gemini"
+  - "open whatsapp"
   - "open youtube"
   - "open brave"
   - "open chrome"
@@ -109,14 +117,11 @@ hotwords:
   - "close antigravity"
   - "close browser"
   - "go to browser and search"
-  - "search youtube"
-  - "shut down pc"
-  - "cancel shutdown"
+  - "turn off pc"
+  - "1828"
   - "start typing"
   - "stop typing"
   - "whisper mode"
   - "confirm"
   - "cancel"
-  - "git status"
-  - "open terminal here"
   - "exit batu"

@@ -115,6 +115,14 @@ def test_wake_word_onnx_and_media_guard(tmp_path: Path) -> None:
     guard.set_manual_pause(False)
     assert detector.accept_chunk(chunk) is True
 
+    # Configuring hey_batu must never load an unrelated hey_jarvis ONNX model when unmocked
+    batu_det = WakeWordDetector(
+        WakeWordConfig(phrase="hey_batu", model_name="hey_batu.onnx"),
+        tmp_path,
+        media_guard=guard,
+    )
+    assert batu_det.available is False
+
 
 def test_silero_v6_dynamic_shape_with_576_context() -> None:
     class _FakeInV6:

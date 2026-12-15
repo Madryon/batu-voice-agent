@@ -32,11 +32,14 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     (re.compile(r"^replace\s+['\"]?(?P<wrong>.+?)['\"]?\s+with\s+['\"]?(?P<right>.+?)['\"]?$", re.I),
      "learn_correction", {}),
     # Power controls (destructive shutdown checked BEFORE close <app>!)
-    (re.compile(r"^(?:shut\s*down(?:\s+(?:the\s+)?pc|\s+computer)?|close\s+pc)$", re.I),
-     "system_power", {"action": "shutdown"}),
+    (re.compile(
+        r"^(?:shut\s*down|shutdown|turn\s+off|power\s+off|close)(?:\s+(?:the|my))?\s+(?:pc|computer|laptop|system)$"
+        r"|^(?:shut\s*down|shutdown)$",
+        re.I,
+    ), "system_power", {"action": "shutdown"}),
     (re.compile(r"^cancel\s+shut\s*down$", re.I),
      "cancel_shutdown", {}),
-    (re.compile(r"^restart(?:\s+(?:the\s+)?pc|\s+computer)?$", re.I),
+    (re.compile(r"^(?:restart|reboot)(?:\s+(?:the|my)?\s*(?:pc|computer|laptop|system))?$", re.I),
      "system_power", {"action": "restart"}),
     (re.compile(r"^sleep\s+(?:the\s+)?(?:pc|computer)$", re.I),
      "system_power", {"action": "sleep"}),
@@ -111,18 +114,28 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "git pull": ("dev_cli", {"action": "git_pull"}),
     "open terminal here": ("dev_cli", {"action": "open_terminal"}),
     "list files": ("dev_cli", {"action": "list_files"}),
+    "close": ("close_app", {"name": "it"}),
+    "close it": ("close_app", {"name": "it"}),
+    "close that": ("close_app", {"name": "it"}),
+    "close that app": ("close_app", {"name": "it"}),
 }
 
-_CONFIRM_SET = frozenset(("confirm", "yes confirm", "confirm please"))
-_CANCEL_SET = frozenset(("cancel", "never mind", "abort", "no cancel"))
+_CONFIRM_SET = frozenset(("confirm", "yes confirm", "confirm please", "yes", "yes please", "yeah"))
+_CANCEL_SET = frozenset(("cancel", "never mind", "abort", "no cancel", "no"))
 _DICTATION_ON = frozenset(("start typing", "dictation mode", "dictation on"))
 _DICTATION_OFF = frozenset(("stop typing", "command mode", "dictation off"))
 _SLEEP_SET = frozenset(("go to sleep", "sleep mode"))
 _WHISPER_ON = frozenset(("whisper mode", "whisper mode on", "enable whisper mode"))
 _WHISPER_OFF = frozenset(("normal mode", "whisper mode off", "disable whisper mode"))
+_VOICE_ON = frozenset(("voice feedback on", "voice on", "enable voice", "speak on"))
+_VOICE_OFF = frozenset(("voice feedback off", "voice off", "disable voice", "speak off", "be quiet"))
+_PING_SET = frozenset(("are you listening", "listening", "you listening"))
 _EXIT_SET = frozenset(("exit batu", "quit batu", "close batu", "stop listening", "bye batu", "goodbye batu"))
 _HELP_SET = frozenset(("help", "what can you do", "list commands", "show commands"))
-_WAKE_SET = frozenset(("hello batu", "hey batu", "hi batu", "hey jarvis", "wake up"))
+_WAKE_SET = frozenset((
+    "hello batu", "hey batu", "hi batu", "hey bato", "hey batto", "hey bathu",
+    "hey jarvis", "wake up",
+))
 
 _FILLER_PREFIX_RE = re.compile(
     r"^(?:uh+|um+|ah+|oh+|ok(?:ay)?|well|like|so|now|please|"
@@ -194,6 +207,12 @@ class CommandRouter:
             return RouteResult(kind="whisper", whisper_delta=True, reply="Whisper Mode ON.", raw=raw)
         if low in _WHISPER_OFF:
             return RouteResult(kind="whisper", whisper_delta=False, reply="Normal Mode ON.", raw=raw)
+        if low in _VOICE_ON:
+            return RouteResult(kind="voice_feedback", whisper_delta=True, reply="Voice feedback ON.", raw=raw)
+        if low in _VOICE_OFF:
+            return RouteResult(kind="voice_feedback", whisper_delta=False, reply="Voice feedback OFF.", raw=raw)
+        if low in _PING_SET:
+            return RouteResult(kind="ping", reply="Yes, I am listening.", raw=raw)
         if low in _DICTATION_ON:
             return RouteResult(kind="mode", mode_delta="DICTATION", reply="Dictation mode active.", raw=raw)
         if low in _DICTATION_OFF:

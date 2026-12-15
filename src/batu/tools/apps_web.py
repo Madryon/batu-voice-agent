@@ -85,6 +85,22 @@ _APP_SYNONYMS: Mapping[str, str] = {
     "on screen keyboard": "keyboard",
     "keyboard": "keyboard",
     "you tube": "youtube",
+    "u tube": "youtube",
+    "youtube": "youtube",
+    "gemini": "gemini",
+    "jamini": "gemini",
+    "jamminite": "gemini",
+    "jamme9": "gemini",
+    "jammy": "gemini",
+    "jammy knees": "gemini",
+    "jamming": "gemini",
+    "gemeni": "gemini",
+    "gemmy": "gemini",
+    "whatsapp": "whatsapp",
+    "whats app": "whatsapp",
+    "what's up": "whatsapp",
+    "whatsap": "whatsapp",
+    "whatsapp web": "whatsapp",
     "command prompt": "cmd",
     "powershell": "powershell",
 }
@@ -94,6 +110,7 @@ _PROCESS_MAP: Mapping[str, tuple[str, ...]] = {
     "vscode": ("Code.exe",),
     "claude": ("Claude.exe",),
     "antigravity": ("Antigravity.exe",),
+    "gemini": ("Gemini.exe",),
     "brave": ("brave.exe",),
     "chrome": ("chrome.exe",),
     "edge": ("msedge.exe",),
@@ -105,6 +122,13 @@ _PROCESS_MAP: Mapping[str, tuple[str, ...]] = {
     "cmd": ("cmd.exe",),
     "powershell": ("powershell.exe", "pwsh.exe"),
     "keyboard": ("osk.exe",),
+}
+
+_WINDOW_TITLE_ALIASES: Mapping[str, tuple[str, ...]] = {
+    "whatsapp": ("whatsapp", "whatsapp web"),
+    "youtube": ("youtube",),
+    "gemini": ("gemini",),
+    "claude": ("claude",),
 }
 
 _KNOWN_APP_PATHS: Mapping[str, tuple[str, ...]] = {
@@ -255,6 +279,7 @@ class AppsWebToolkit:
         self._popen = popen_fn or subprocess.Popen
         self._custom_run = run_fn is not None
         self._run = run_fn or subprocess.run
+        self._custom_open_url = open_url_fn is not None
         self._open_url = open_url_fn or webbrowser.open
         self._hotkey_fn = hotkey_fn
         self._custom_proc_fn = proc_list_fn is not None
@@ -263,6 +288,7 @@ class AppsWebToolkit:
         self._win_close_fn = win_close_fn
         self._sleep = sleep_fn or time.sleep
         self._shortcut_cache: Optional[dict[str, str]] = None
+        self._last_opened: str = ""
 
     def _canonical_key(self, raw_name: str) -> str:
         clean = _clean_app_token(raw_name).lower()
@@ -297,6 +323,17 @@ class AppsWebToolkit:
             pass
         return None
 
+    @staticmethod
+    def _record_shortcut(found: dict[str, str], stem: str, target_path: str) -> None:
+        if "uninstall" in stem or "update" in stem:
+            return
+        if stem not in found:
+            found[stem] = target_path
+        if stem.endswith(" web"):
+            short = stem[:-4].strip()
+            if short and short not in found:
+                found[short] = target_path
+
     def _scan_shortcuts(self) -> dict[str, str]:
         if self._shortcut_cache is not None:
             return self._shortcut_cache
@@ -304,6 +341,24 @@ class AppsWebToolkit:
         if platform.system() != "Windows" or self._custom_run:
             self._shortcut_cache = found
             return found
+
+        home = Path.home()
+        desktop_roots: list[Path] = [
+            home / "OneDrive" / "Desktop",
+            home / "Desktop",
+        ]
+        pub = os.environ.get("PUBLIC", "")
+        if pub:
+            desktop_roots.append(Path(pub) / "Desktop")
+        for root in desktop_roots:
+            if not root.is_dir():
+                continue
+            try:
+                for item in root.iterdir():
+                    if item.suffix.lower() in (".lnk", ".url") and item.is_file():
+                        self._record_shortcut(found, item.stem.lower().strip(), str(item))
+            except OSError:
+                continue
 
         roots: list[Path] = []
         for env_key in ("APPDATA", "ProgramData"):
@@ -316,9 +371,7 @@ class AppsWebToolkit:
             try:
                 for item in root.rglob("*"):
                     if item.suffix.lower() in (".lnk", ".url") and item.is_file():
-                        stem = item.stem.lower().strip()
-                        if "uninstall" not in stem and stem not in found:
-                            found[stem] = str(item)
+                        self._record_shortcut(found, item.stem.lower().strip(), str(item))
             except OSError:
                 continue
 
@@ -328,13 +381,18 @@ class AppsWebToolkit:
             if p_root.is_dir():
                 try:
                     for exe in p_root.glob("*/*.exe"):
-                        stem = exe.stem.lower().strip()
-                        if "uninstall" not in stem and "update" not in stem and stem not in found:
-                            found[stem] = str(exe)
+                        self._record_shortcut(found, exe.stem.lower().strip(), str(exe))
                 except OSError:
                     pass
         self._shortcut_cache = found
         return found
+
+    def _find_shortcut_only(self, low: str, key: str) -> Optional[str]:
+        shortcuts = self._scan_shortcuts()
+        for probe in (low, key):
+            if probe in shortcuts:
+                return shortcuts[probe]
+        return None
 
     def _find_known_exe(self, exe_or_key: str) -> Optional[str]:
         cand_key = self._canonical_key(exe_or_key)
@@ -449,20 +507,35 @@ class AppsWebToolkit:
 
     def open_app(self, name: str, browser: str = "") -> ToolResult:
         clean = _clean_app_token(name)
+        key = self._canonical_key(clean)
+        # Prefer installed Desktop/Brave PWA shortcuts (.lnk) on live Windows unless a browser override is given
+        if not browser.strip() and not self._custom_open_url and not self._custom_run and platform.system() == "Windows":
+            sc = self._find_shortcut_only(clean.lower(), key)
+            if sc is not None:
+                self._launch_target(sc)
+                self._last_opened = key
+                return ToolResult(True, f"Opened {clean} ({sc}).")
+
         web_url = self._resolve_web_url(clean)
         if web_url:
             return self.open_url(web_url, label=clean, browser=browser)
         target = self._resolve_target(clean)
         self._launch_target(target)
+        self._last_opened = key
         return ToolResult(True, f"Opened {clean} ({target}).")
 
     def open_url(self, url: str, label: str = "", browser: str = "") -> ToolResult:
+        tag = self._canonical_key(label) if label.strip() else ""
         if browser.strip() and not self._custom_run:
             br_exe = self._resolve_browser_exe(browser)
             if br_exe and not br_exe.startswith("http"):
                 self._popen([br_exe, url], shell=False)
+                if tag:
+                    self._last_opened = tag
                 return ToolResult(True, f"Opened {label or url} in {browser.strip()}.", data=url)
         self._open_url(url)
+        if tag:
+            self._last_opened = tag
         return ToolResult(True, f"Opened {label or url}.", data=url)
 
     def _get_procs(self) -> list[tuple[int, str]]:
@@ -504,13 +577,14 @@ class AppsWebToolkit:
     def _title_matches(self, probe: str, title_low: str) -> bool:
         if not probe:
             return False
-        if title_low == probe or fuzz.ratio(probe, title_low) >= 85.0:
+        norm = re.sub(r"^\(\d+\)\s+", "", title_low).strip()
+        if norm == probe or fuzz.ratio(probe, norm) >= 85.0:
             return True
-        if title_low.startswith((f"{probe} - ", f"{probe} — ", f"{probe} | ")):
+        if norm.startswith((f"{probe} - ", f"{probe} — ", f"{probe} | ")):
             return True
-        if title_low.endswith((f" - {probe}", f" — {probe}", f" | {probe}")):
+        if norm.endswith((f" - {probe}", f" — {probe}", f" | {probe}")):
             return True
-        return f" - {probe} - " in title_low or f" | {probe} - " in title_low
+        return f" - {probe} - " in norm or f" | {probe} - " in norm
 
     def _matching_windows(
         self,
@@ -522,7 +596,7 @@ class AppsWebToolkit:
         """Return (process_hwnds, title_only_hwnds) matching the requested app/window."""
         proc_hwnds: list[int] = []
         title_hwnds: list[int] = []
-        probes = {raw_clean.lower(), key}
+        probes = {raw_clean.lower(), key, *_WINDOW_TITLE_ALIASES.get(key, ())}
         for hwnd, title, _cls, proc_name in windows:
             if proc_name.lower() in target_exes_lower:
                 proc_hwnds.append(hwnd)
@@ -541,6 +615,11 @@ class AppsWebToolkit:
 
     def close_app(self, name: str = "") -> ToolResult:
         raw_clean = _clean_app_token(name)
+        if raw_clean.lower() in ("it", "that", "this", "last", "last app"):
+            if self._last_opened:
+                raw_clean = self._last_opened
+            else:
+                return ToolResult(False, "No recently opened app to close.")
         if not raw_clean:
             self._send_hotkey("alt", "f4")
             return ToolResult(True, "Closed active app window.")
@@ -587,6 +666,8 @@ class AppsWebToolkit:
         # closing only the matching window(s) avoids killing the whole host browser.
         if not running_targets:
             if closed_win_count > 0:
+                if self._canonical_key(self._last_opened) == key:
+                    self._last_opened = ""
                 return ToolResult(True, f"Closed {closed_win_count} '{raw_clean}' window(s).", undo_hint=f"open {raw_clean}")
             return ToolResult(False, f"{raw_clean} is not currently running.")
 
@@ -602,9 +683,13 @@ class AppsWebToolkit:
 
         still_left = {nm.lower() for _, nm in self._get_procs()}
         if not any(exe.lower() in still_left for exe in running_targets):
+            if self._canonical_key(self._last_opened) == key:
+                self._last_opened = ""
             label = ", ".join(killed or running_targets)
             return ToolResult(True, f"Closed {raw_clean} ({label}).", undo_hint=f"open {raw_clean}")
         if killed or closed_win_count > 0:
+            if self._canonical_key(self._last_opened) == key:
+                self._last_opened = ""
             return ToolResult(True, f"Closed {raw_clean}.")
         return ToolResult(False, f"Failed to close {raw_clean} ({', '.join(running_targets)}).")
 

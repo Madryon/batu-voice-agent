@@ -83,11 +83,40 @@ def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> 
         assert len(typer_records) == 1 and "hello world" in typer_records[0]
 
         assert daemon.handle_transcript("stop typing") == "Command mode active."
-        gate_msg = daemon.handle_transcript("shut down pc")
-        assert "confirm" in gate_msg.lower()
+        gate_msg = daemon.handle_transcript("turn off the pc")
+        assert "confirm" in gate_msg.lower() and "passcode" in gate_msg.lower()
         assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM
-        daemon.handle_transcript("confirm")
+
+        # Saying "confirm"/"yes" alone asks for passcode instead of shutting down
+        ask_code = daemon.handle_transcript("yes")
+        assert "passcode" in ask_code.lower()
+        assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM
+        assert not any(argv[:2] == ["shutdown", "/s"] for argv in ran)
+
+        # Wrong passcode cancels cleanly
+        wrong_msg = daemon.handle_transcript("1234")
+        assert "incorrect passcode" in wrong_msg.lower()
+        assert daemon.state_machine.state == AgentState.COMMAND
+        assert not any(argv[:2] == ["shutdown", "/s"] for argv in ran)
+
+        # Correct spoken/numeric passcode (1828) executes shutdown
+        daemon.handle_transcript("shut down pc")
+        assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM
+        daemon.handle_transcript("eighteen twenty eight")
         assert ran[-1] == ["shutdown", "/s", "/t", "5"]
+
+        # Wake word Hey Batu (not Hey Jarvis), spoken listening prompt & close-last tracking
+        daemon.state_machine.sleep()
+        assert daemon.handle_transcript("hey jarvis") == ""
+        assert daemon.state_machine.state == AgentState.SLEEP
+        spoken_msgs: list[str] = []
+        from batu.ui import SpeechSpeaker
+        daemon.speaker = SpeechSpeaker(enabled=True, echo_tail_s=0.0, speak_fn=spoken_msgs.append)
+        wake_out = daemon.handle_transcript("hey batu")
+        assert "listening" in wake_out.lower()
+        assert daemon.state_machine.state == AgentState.COMMAND
+        assert "I am listening" in spoken_msgs
+        assert daemon.handle_transcript("are you listening") == "Yes, I am listening."
 
         assert "Commands:" in daemon.handle_transcript("help")
         assert "COMMAND mode" in daemon.handle_transcript("hello batu")

@@ -53,8 +53,8 @@ class VADConfig:
 class WakeWordConfig:
     enabled: bool = True
     start_asleep: bool = False
-    phrase: str = "hey_jarvis"
-    model_name: str = "hey_jarvis_v0.1.onnx"
+    phrase: str = "hey_batu"
+    model_name: str = "hey_batu.onnx"
     threshold: float = 0.35
     frame_samples: int = 1280
     cooldown_s: float = 1.5
@@ -75,16 +75,17 @@ class STTConfig:
     command_idle_timeout_s: int = 15
     no_speech_prob_max: float = 0.70
     initial_prompt: str = (
-        "open youtube, open brave, open chrome, open browser, go to browser and search, "
-        "open vscode, close vscode, close settings, close claude, close antigravity, "
-        "close browser, shut down pc, search youtube, start typing, stop typing, "
+        "hey batu, open gemini, close gemini, open whatsapp, open youtube, open brave, open chrome, "
+        "open browser, go to browser and search, open vscode, close vscode, close settings, "
+        "close claude, close antigravity, shut down pc, turn off pc, 1828, start typing, stop typing, "
         "whisper mode, confirm, cancel, exit batu"
     )
 
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    confirm_timeout_s: float = 5.0
+    confirm_timeout_s: float = 15.0
+    shutdown_passcode: str = "1828"
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ class UIConfig:
     orb_enabled: bool = True
     tray_enabled: bool = True
     chimes_enabled: bool = True
+    voice_feedback: bool = True
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,9 @@ class BatuConfig:
         "vsc": "code",
         "claude": "claude",
         "antigravity": "antigravity",
-        "gemini": "https://gemini.google.com",
+        "gemini": "gemini",
+        "whatsapp": "whatsapp",
+        "whatsapp web": "whatsapp",
         "youtube": "https://www.youtube.com",
         "google": "https://www.google.com",
         "github": "https://github.com",
@@ -139,11 +143,11 @@ class BatuConfig:
         "keyboard": "osk.exe",
     })
     hotwords: tuple[str, ...] = (
-        "open youtube", "open brave", "open chrome", "open browser", "open vscode",
-        "close vscode", "close settings", "close claude", "close antigravity",
-        "close browser", "go to browser and search", "search youtube", "shut down pc",
-        "cancel shutdown", "start typing", "stop typing", "whisper mode",
-        "confirm", "cancel", "git status", "open terminal here", "exit batu",
+        "hey batu", "open gemini", "close gemini", "open whatsapp", "open youtube",
+        "open brave", "open chrome", "open browser", "open vscode", "close vscode",
+        "close settings", "close claude", "close antigravity", "close browser",
+        "go to browser and search", "turn off pc", "1828", "start typing",
+        "stop typing", "whisper mode", "confirm", "cancel", "exit batu",
     )
 
 
@@ -218,8 +222,8 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     wake_word = WakeWordConfig(
         enabled=bool(ww_raw.get("enabled", True)),
         start_asleep=bool(ww_raw.get("start_asleep", False)),
-        phrase=str(ww_raw.get("phrase", "hey_jarvis")),
-        model_name=str(ww_raw.get("model_name", "hey_jarvis_v0.1.onnx")),
+        phrase=str(ww_raw.get("phrase", "hey_batu")),
+        model_name=str(ww_raw.get("model_name", "hey_batu.onnx")),
         threshold=float(ww_raw.get("threshold", 0.35)),
         frame_samples=int(ww_raw.get("frame_samples", 1280)),
         cooldown_s=float(ww_raw.get("cooldown_s", 1.5)),
@@ -243,13 +247,17 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     )
 
     sf_raw = _section(raw, "safety")
-    safety = SafetyConfig(confirm_timeout_s=float(sf_raw.get("confirm_timeout_s", 5.0)))
+    safety = SafetyConfig(
+        confirm_timeout_s=float(sf_raw.get("confirm_timeout_s", 15.0)),
+        shutdown_passcode=str(sf_raw.get("shutdown_passcode", "1828")).strip(),
+    )
 
     ui_raw = _section(raw, "ui")
     ui = UIConfig(
         orb_enabled=bool(ui_raw.get("orb_enabled", True)),
         tray_enabled=bool(ui_raw.get("tray_enabled", True)),
         chimes_enabled=bool(ui_raw.get("chimes_enabled", True)),
+        voice_feedback=bool(ui_raw.get("voice_feedback", True)),
     )
 
     fs_raw = _section(raw, "filesystem")

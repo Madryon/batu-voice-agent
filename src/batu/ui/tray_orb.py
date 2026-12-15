@@ -268,6 +268,8 @@ class TrayController:
         on_exit: Callable[[], None],
         on_wake: Optional[Callable[[], None]] = None,
         on_toggle_hud: Optional[Callable[[], None]] = None,
+        is_voice_feedback: Optional[Callable[[], bool]] = None,
+        on_toggle_voice_feedback: Optional[Callable[[], None]] = None,
         enabled: bool = True,
         logger: Optional[logging.Logger] = None,
     ) -> None:
@@ -280,6 +282,8 @@ class TrayController:
         self._on_exit = on_exit
         self._on_wake = on_wake
         self._on_toggle_hud = on_toggle_hud
+        self._is_voice_feedback = is_voice_feedback
+        self._on_toggle_voice_feedback = on_toggle_voice_feedback
         self._enabled = bool(enabled)
         self._log = logger or logging.getLogger(__name__)
         self._icon: Any = None
@@ -327,6 +331,15 @@ class TrayController:
                         "Whisper Mode",
                         lambda _icon, _item: self._on_toggle_whisper(),
                         checked=lambda _item: self._is_whisper(),
+                    ),
+                    *(
+                        [pystray.MenuItem(
+                            "Voice Feedback",
+                            lambda _icon, _item: self._on_toggle_voice_feedback(),
+                            checked=lambda _item: bool(self._is_voice_feedback()),
+                        )]
+                        if self._on_toggle_voice_feedback is not None and self._is_voice_feedback is not None
+                        else []
                     ),
                     pystray.MenuItem(
                         "Pause During Media",

@@ -81,7 +81,11 @@ class WakeWordDetector:
         if not model_path.is_file():
             cands = sorted(ww_dir.glob("*.onnx")) if ww_dir.is_dir() else []
             cands = [p for p in cands if p.name not in ("melspectrogram.onnx", "embedding_model.onnx")]
-            if cands:
+            phrase_key = self._cfg.phrase.strip().lower().replace(" ", "_")
+            matching = [p for p in cands if phrase_key and phrase_key in p.stem.lower()]
+            if matching:
+                model_path = matching[0]
+            elif model_factory is not None and cands:
                 model_path = cands[0]
             elif model_factory is None:
                 return

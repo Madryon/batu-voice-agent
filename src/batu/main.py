@@ -6,6 +6,7 @@ import logging
 import logging.handlers
 import platform
 import queue
+import re
 import signal
 import sys
 import threading
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 import numpy as np
+from rapidfuzz import fuzz
 
 from .audio import (
     AudioCaptureStream,
@@ -26,9 +28,113 @@ from .core import AgentState, EventBus, MemoryStore, StateMachine, ToolRegistry
 from .router import CommandRouter
 from .stt import AutocorrectPipeline, WhisperInt8Engine
 from .tools import ClipboardTyper, ToolSuite, register_all_tools
-from .ui import ChimePlayer, StatusOrb, TrayController
+from .ui import ChimePlayer, SpeechSpeaker, StatusOrb, TrayController
 
 _STOP = object()
+
+_ONES = {
+    "zero": 0, "oh": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+_TEENS = {
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_BATU_PHONETICS = frozenset((
+    "batu", "bato", "batto", "bathu", "bhatu", "botu", "vatu", "patu", "pattu", "battoo",
+))
+_NON_BATU_WORDS = frozenset(("you", "jarvis", "siri", "alexa", "google", "there", "bro", "mate"))
+
+
+def _extract_spoken_digits(text: str) -> str:
+    """Convert spoken/numeric passcodes ('1828', '18 28', 'eighteen twenty eight', 'one eight two eight') to digits."""
+    tokens = re.findall(r"[a-z0-9]+", text.lower().replace("-", " "))
+    parts: list[str] = []
+    acc = 0
+    has_acc = False
+    scaled = False
+
+    def _flush() -> None:
+        nonlocal acc, has_acc, scaled
+        if has_acc:
+            parts.append(str(acc))
+        acc = 0
+        has_acc = False
+        scaled = False
+
+    for tok in tokens:
+        if tok.isdigit():
+            _flush()
+            parts.append(tok)
+        elif tok in _ONES:
+            if has_acc and (scaled or (acc in _TENS.values())):
+                acc += _ONES[tok]
+            else:
+                _flush()
+                acc = _ONES[tok]
+                has_acc = True
+        elif tok in _TEENS:
+            if has_acc and scaled:
+                acc += _TEENS[tok]
+            else:
+                _flush()
+                acc = _TEENS[tok]
+                has_acc = True
+        elif tok in _TENS:
+            if has_acc and scaled:
+                acc += _TENS[tok]
+            else:
+                _flush()
+                acc = _TENS[tok]
+                has_acc = True
+        elif tok == "hundred" and has_acc:
+            acc *= 100
+            scaled = True
+        elif tok == "thousand" and has_acc:
+            acc *= 1000
+            scaled = True
+        elif tok == "and" and has_acc:
+            continue
+        else:
+            _flush()
+    _flush()
+    return "".join(parts)
+
+
+def _match_wake_phrase(text: str, configured_phrase: str) -> tuple[bool, str]:
+    """Check wake phrase ('hey batu' + phonetics) without matching 'hey jarvis' unless configured."""
+    phrase_clean = re.sub(r"\s+", " ", configured_phrase.replace("_", " ").lower()).strip()
+    cleaned = re.sub(r"^(?:uh+|um+|oh+|ok(?:ay)?|well|like)[,\s]+", "", text.strip(), flags=re.I)
+    low = re.sub(r"\s+", " ", cleaned.lower()).strip(" .!?,")
+    if not low:
+        return (False, "")
+    if phrase_clean != "hey jarvis" and "hey jarvis" in low:
+        return (False, "")
+
+    if phrase_clean == "hey batu":
+        words = low.split()
+        if len(words) >= 2 and words[0].strip(",.") in ("hey", "hi", "hello", "ok", "okay", "a"):
+            second = words[1].strip(",.!?")
+            if second not in _NON_BATU_WORDS and (
+                second in _BATU_PHONETICS or fuzz.ratio(second, "batu") >= 75.0
+            ):
+                rem = " ".join(words[2:]).strip(" ,.!?")
+                return (True, rem)
+        for pat in ("hey batu", "hello batu", "hi batu", "hey batto", "hey bato", "hey bathu"):
+            m = re.search(rf"\b{re.escape(pat)}\b[,:\s]*(.*)$", low)
+            if m:
+                return (True, m.group(1).strip(" ,.!?"))
+        return (False, "")
+
+    if phrase_clean and phrase_clean in low:
+        idx = low.find(phrase_clean)
+        rem = low[idx + len(phrase_clean):].strip(" ,.!?")
+        return (True, rem)
+    return (False, "")
 
 
 def apply_thermal_process_priority(
@@ -89,6 +195,7 @@ class BatuDaemon:
         router: Optional[CommandRouter] = None,
         typer: Optional[ClipboardTyper] = None,
         chimes: Optional[ChimePlayer] = None,
+        speaker: Optional[SpeechSpeaker] = None,
         orb: Optional[StatusOrb] = None,
         tray: Optional[TrayController] = None,
     ) -> None:
@@ -99,6 +206,7 @@ class BatuDaemon:
         self.bus = bus or EventBus(logger=self.log)
         self.memory = memory or MemoryStore(cfg.paths.db_path)
         self.chimes = chimes or ChimePlayer(enabled=cfg.ui.chimes_enabled and not headless)
+        self.speaker = speaker or SpeechSpeaker(enabled=cfg.ui.voice_feedback and not headless, logger=self.log)
 
         self.media_guard = media_guard or MediaPlaybackGuard(
             use_pycaw=cfg.wake_word.media_guard_pycaw,
@@ -182,6 +290,8 @@ class BatuDaemon:
                 on_exit=self.request_stop,
                 on_wake=self._wake_from_ui,
                 on_toggle_hud=self.orb.toggle_expand,
+                is_voice_feedback=lambda: self.speaker.enabled,
+                on_toggle_voice_feedback=self._toggle_voice_feedback_from_ui,
                 enabled=cfg.ui.tray_enabled and not headless,
                 logger=self.log,
             )
@@ -204,7 +314,17 @@ class BatuDaemon:
         self.state_machine.set_muted(False)
         self.state_machine.wake()
         self.chimes.play("wake")
-        self.orb.set_feedback(heard="(manual wake)", output="Ready in COMMAND mode.")
+        self.speaker.say("I am listening")
+        self.orb.set_feedback(heard="(manual wake)", output="I am listening.")
+
+    def _toggle_voice_feedback_from_ui(self) -> None:
+        new_val = not self.speaker.enabled
+        self.speaker.set_enabled(new_val)
+        if new_val:
+            self.speaker.say("Voice feedback on")
+        self.orb.set_feedback(output="Voice feedback ON." if new_val else "Voice feedback OFF.")
+        if self.tray is not None:
+            self.tray.refresh()
 
     def submit_ui_command(self, text: str) -> None:
         """Run a typed command from the HUD window off the Tkinter thread."""
@@ -253,25 +373,60 @@ class BatuDaemon:
             return ""
 
         if state == AgentState.SLEEP:
-            low = text.lower()
-            if self.cfg.wake_word.phrase.replace("_", " ") in low or "hey batu" in low:
+            woke, remainder = _match_wake_phrase(text, self.cfg.wake_word.phrase)
+            if woke:
                 self.state_machine.wake()
                 self.chimes.play("wake")
-                return "Awake in COMMAND mode."
+                if remainder:
+                    res_msg = self.handle_transcript(remainder)
+                    return res_msg or "I am listening."
+                self.speaker.say("I am listening")
+                return "I am listening."
             return ""
 
         if state == AgentState.AWAITING_CONFIRM:
+            pending = self.state_machine.pending_confirmation
             routed_confirm = self.router.route(text)
-            if routed_confirm.kind == "confirm":
-                res = self.registry.confirm_pending(self.state_machine)
-                self.chimes.play("confirm" if res.ok else "error")
-                return res.message
             if routed_confirm.kind == "cancel":
                 res = self.registry.cancel_pending(self.state_machine)
                 self.chimes.play("done")
+                self.speaker.say("Cancelled")
                 return res.message
-            # Unrelated utterance aborts confirmation safely and falls through as new command
-            self.registry.cancel_pending(self.state_machine)
+
+            passcode = self.cfg.safety.shutdown_passcode.strip()
+            needs_passcode = (
+                bool(passcode)
+                and pending is not None
+                and pending.tool == "system_power"
+                and str(pending.args.get("action", "")).lower() in ("shutdown", "restart")
+            )
+            if needs_passcode:
+                spoken_digits = _extract_spoken_digits(text)
+                if spoken_digits == passcode:
+                    res = self.registry.confirm_pending(self.state_machine)
+                    self.chimes.play("confirm" if res.ok else "error")
+                    if res.ok:
+                        self.speaker.say("Passcode accepted. Shutting down PC.")
+                    return res.message
+                if spoken_digits:
+                    self.registry.cancel_pending(self.state_machine)
+                    self.chimes.play("error")
+                    self.speaker.say("Wrong passcode. Cancelled.")
+                    return "Incorrect passcode. Shutdown cancelled."
+                if routed_confirm.kind == "confirm" and pending is not None:
+                    self.state_machine.request_confirmation(pending.tool, pending.args, pending.prompt)
+                    self.chimes.play("wake")
+                    self.speaker.say("Say your shutdown passcode to confirm")
+                    return "Say your shutdown passcode to confirm, or cancel."
+                # Unrelated utterance aborts confirmation safely and falls through as new command
+                self.registry.cancel_pending(self.state_machine)
+            else:
+                if routed_confirm.kind == "confirm":
+                    res = self.registry.confirm_pending(self.state_machine)
+                    self.chimes.play("confirm" if res.ok else "error")
+                    return res.message
+                # Unrelated utterance aborts confirmation safely and falls through as new command
+                self.registry.cancel_pending(self.state_machine)
 
         routed = self.router.route(text)
         if self.state_machine.state == AgentState.DICTATION:
@@ -315,11 +470,28 @@ class BatuDaemon:
                 self.state_machine.sleep()
             else:
                 self.state_machine.exit_dictation()
+                if routed.reply.startswith("Listening"):
+                    self.chimes.play("wake")
+                    self.speaker.say("I am listening")
             return routed.reply
 
         if routed.kind == "whisper" and routed.whisper_delta is not None:
             self.set_whisper_mode(routed.whisper_delta)
             self.chimes.play("done")
+            return routed.reply
+
+        if routed.kind == "voice_feedback" and routed.whisper_delta is not None:
+            self.speaker.set_enabled(routed.whisper_delta)
+            if self.tray is not None:
+                self.tray.refresh()
+            if routed.whisper_delta:
+                self.speaker.say("Voice feedback on")
+            self.chimes.play("done")
+            return routed.reply
+
+        if routed.kind == "ping":
+            self.chimes.play("wake")
+            self.speaker.say("Yes, I am listening")
             return routed.reply
 
         if routed.kind != "steps":
@@ -329,10 +501,20 @@ class BatuDaemon:
         messages: list[str] = []
         for step in routed.steps:
             res = self.registry.execute_or_gate(step.tool, step.args, self.state_machine)
-            messages.append(res.message)
             self.chimes.play("done" if res.ok else "error")
             if self.state_machine.state == AgentState.AWAITING_CONFIRM:
+                if step.tool == "system_power" and self.cfg.safety.shutdown_passcode.strip():
+                    act = str(step.args.get("action", "shutdown"))
+                    prompt = f"Confirm PC {act}? Say passcode or cancel."
+                    self.speaker.say(f"Confirm turn off. Say your shutdown passcode, or cancel.")
+                    messages.append(prompt)
+                else:
+                    self.speaker.say(res.message)
+                    messages.append(res.message)
                 break
+            if step.tool == "cancel_shutdown" and res.ok:
+                self.speaker.say("Shutdown cancelled")
+            messages.append(res.message)
         return " | ".join(messages)
 
     def _audio_loop(self) -> None:
@@ -341,13 +523,17 @@ class BatuDaemon:
                 state = self.state_machine.state
                 if state == AgentState.MUTED:
                     continue
+                if self.speaker.is_speaking:
+                    self.segmenter.reset()
+                    continue
                 if state == AgentState.SLEEP:
                     if self.wake.available:
                         if self.wake.accept_chunk(chunk):
                             self.segmenter.reset()
                             self.state_machine.wake()
                             self.chimes.play("wake")
-                            self.orb.set_feedback(heard="(wake word)", output="Awake in COMMAND mode.")
+                            self.speaker.say("I am listening")
+                            self.orb.set_feedback(heard="(wake word)", output="I am listening.")
                         continue
                 utt = self.segmenter.accept_chunk(chunk)
                 if utt is not None:
@@ -380,7 +566,12 @@ class BatuDaemon:
                 res = self.stt.transcribe(np.asarray(item, dtype=np.float32), extra_hotwords=self.cfg.hotwords)
                 if res.text:
                     reply = self.handle_transcript(res.text)
-                    self.orb.set_feedback(heard=res.text, output=reply or "Done.")
+                    shown_out = reply or (
+                        "Sleeping — say 'Hey Batu'"
+                        if self.state_machine.state == AgentState.SLEEP
+                        else "Done."
+                    )
+                    self.orb.set_feedback(heard=res.text, output=shown_out)
                     if reply:
                         self.log.info("[STT -> %s] %s", res.text, reply)
                 else:
@@ -417,9 +608,11 @@ class BatuDaemon:
                 audio_t.start()
                 stt_t.start()
                 self.chimes.play("wake")
+                if self.state_machine.state == AgentState.COMMAND:
+                    self.speaker.say("I am listening")
                 self.orb.set_feedback(
                     heard=f"Mic ready: {self.audio.device_name}",
-                    output=f"Listening in {self.state_machine.state.value} mode.",
+                    output=f"I am listening ({self.state_machine.state.value} mode).",
                 )
             self.log.info(
                 "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds, mic=%s)",
@@ -454,6 +647,7 @@ class BatuDaemon:
         for t in threads:
             t.join(timeout=2.0)
         self.audio.stop()
+        self.speaker.stop()
         self.stt.unload()
         self.autocorrect.unload()
         if self.tray is not None:
