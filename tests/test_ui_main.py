@@ -50,10 +50,13 @@ def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> 
     )
     nav = FilesystemNavigator(memory=mem, initial_dir=tmp_path)
     apps = AppsWebToolkit(cfg.app_aliases, open_url_fn=lambda _u: True,
-                          run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
-    cli = SystemCLIToolkit(nav, run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+                          run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1],
+                          system_name="Windows")
+    cli = SystemCLIToolkit(nav, run_fn=lambda argv, **kw: (ran.append(list(argv)), SimpleNamespace(returncode=0, stdout="", stderr=""))[1],
+                           system_name="Windows")
     typer = ClipboardTyper(clipboard_get=lambda: "old", clipboard_set=lambda _s: None,
-                           send_hotkey_fn=lambda *_k: None, restore_delay_s=0.0)
+                           send_hotkey_fn=lambda *_k: None, restore_delay_s=0.0,
+                           system_name="Windows")
     typer_records: list[str] = []
     orig_paste = typer.paste_text
     typer.paste_text = lambda s: (typer_records.append(s), orig_paste(s))[1]  # type: ignore[method-assign]

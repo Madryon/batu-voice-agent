@@ -65,8 +65,10 @@ def test_tools_filesystem_web_search_and_safety_gates(tmp_path: Path) -> None:
 
     nav = FilesystemNavigator(memory=mem, initial_dir=tmp_path, index_roots=[str(tmp_path)])
     apps = AppsWebToolkit(BatuConfig().app_aliases, open_url_fn=lambda u: (urls.append(u), True)[1],
-                          run_fn=lambda argv, **kw: (ran.append((list(argv), kw)), SimpleNamespace(returncode=0, stdout="ok", stderr=""))[1])
-    cli = SystemCLIToolkit(nav, run_fn=lambda argv, **kw: (ran.append((list(argv), kw)), SimpleNamespace(returncode=0, stdout="## main", stderr=""))[1])
+                          run_fn=lambda argv, **kw: (ran.append((list(argv), kw)), SimpleNamespace(returncode=0, stdout="ok", stderr=""))[1],
+                          system_name="Windows")
+    cli = SystemCLIToolkit(nav, run_fn=lambda argv, **kw: (ran.append((list(argv), kw)), SimpleNamespace(returncode=0, stdout="## main", stderr=""))[1],
+                           system_name="Windows")
     register_all_tools(reg, BatuConfig(), memory=mem, apps_web=apps, navigator=nav, system_cli=cli)
 
     assert reg.execute_or_gate("fs_open_folder", {"name": "myprojct"}, sm).ok is True
