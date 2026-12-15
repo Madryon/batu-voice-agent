@@ -58,3 +58,16 @@ def test_download_models_dry_run_under_250mb(tmp_path: Path) -> None:
     assert total_mb < 250
     rc = download_main(["--models-dir", str(tmp_path), "--models", "tiny.en", "--dry-run"])
     assert rc == 0
+
+
+def test_ownership_license_notice_and_codeowners_present() -> None:
+    import batu
+
+    assert "Ankit" in batu.__author__
+    assert "Ankit" in (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert "permission" in (REPO_ROOT / "LICENSE").read_text(encoding="utf-8").lower()
+    assert "Ankit" in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "@Madryon" in (REPO_ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert (REPO_ROOT / "CONTRIBUTING.md").is_file()
+    assert (REPO_ROOT / "SECURITY.md").is_file()
+    assert (REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").is_file()

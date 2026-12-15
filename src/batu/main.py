@@ -1,4 +1,9 @@
-"""Batu offline voice agent entrypoint with Eco Mode, thermal capping & graceful shutdown."""
+"""Batu portable voice agent entrypoint with Eco Mode, HybridBrain & graceful shutdown.
+
+Copyright (c) 2026 Ankit (@Madryon). All Rights Reserved.
+Created by Ankit (@Madryon) — please obtain permission from the author before
+modifying or redistributing this repository (see LICENSE and NOTICE).
+"""
 from __future__ import annotations
 
 import argparse
@@ -693,6 +698,7 @@ class BatuDaemon:
 
     def run_text(self) -> None:
         """Interactive stdin mode for quick testing without a microphone."""
+        print("Batu Voice Agent — Created by Ankit (@Madryon). Permission required to modify/redistribute.", flush=True)
         self.bus.start()
         self.state_machine.wake()
         try:
@@ -773,7 +779,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ) if keys
         ]
         print(
-            f"Batu Dry-Check | OS: {platform.system()} | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco: {runtime.eco_mode} | "
+            f"Batu Dry-Check (by Ankit / @Madryon — Permission required to modify/redistribute) | "
+            f"OS: {platform.system()} | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco: {runtime.eco_mode} | "
             f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s) | "
             f"Silero ONNX: {silero_ok} | Cloud keys: {', '.join(cloud_tags) or 'none'} | Ollama: {cfg.api.local_llm_url}"
         )
