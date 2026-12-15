@@ -69,6 +69,8 @@ def test_whisper_lazy_load_thermal_caps_and_auto_unload(tmp_path: Path) -> None:
 def test_hallucination_filters_silence_and_phantoms() -> None:
     assert is_hallucination("thank you for watching", [_FakeSeg("thank you for watching")])
     assert is_hallucination("subscribe", [_FakeSeg("subscribe")])
+    assert is_hallucination("and see you in the next video!", [_FakeSeg("and see you in the next video!")])
+    assert is_hallucination("open vscode, open vscode, open vscode", [_FakeSeg("open vscode, open vscode, open vscode")]) == "repeat_loop"
     assert is_hallucination("   ", [_FakeSeg("   ")]) == "empty"
     assert is_hallucination("hello world", [_FakeSeg("hello world", no_speech_prob=0.85)]).startswith("no_speech_prob")
     assert is_hallucination("open downloads", [_FakeSeg("open downloads", no_speech_prob=0.10)]) == ""

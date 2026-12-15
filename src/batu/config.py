@@ -75,10 +75,8 @@ class STTConfig:
     command_idle_timeout_s: int = 15
     no_speech_prob_max: float = 0.70
     initial_prompt: str = (
-        "hey batu, open gemini, close gemini, open whatsapp, open youtube, open brave, open chrome, "
-        "open browser, go to browser and search, open vscode, close vscode, close settings, "
-        "close claude, close antigravity, shut down pc, turn off pc, 1828, start typing, stop typing, "
-        "whisper mode, confirm, cancel, exit batu"
+        "Hey Batu. WhatsApp Web, Gemini, Claude, Brave, Chrome, YouTube, "
+        "Antigravity, VS Code, Settings, type on screen, 1828."
     )
 
 
@@ -143,11 +141,9 @@ class BatuConfig:
         "keyboard": "osk.exe",
     })
     hotwords: tuple[str, ...] = (
-        "hey batu", "open gemini", "close gemini", "open whatsapp", "open youtube",
-        "open brave", "open chrome", "open browser", "open vscode", "close vscode",
-        "close settings", "close claude", "close antigravity", "close browser",
-        "go to browser and search", "turn off pc", "1828", "start typing",
-        "stop typing", "whisper mode", "confirm", "cancel", "exit batu",
+        "hey batu", "open whatsapp web", "open gemini", "open claude", "open brave",
+        "open vscode", "open youtube", "close gemini", "close vscode", "close settings",
+        "type on screen", "type this", "stop typing", "turn off pc", "1828", "exit batu",
     )
 
 

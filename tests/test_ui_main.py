@@ -83,6 +83,12 @@ def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> 
         assert len(typer_records) == 1 and "hello world" in typer_records[0]
 
         assert daemon.handle_transcript("stop typing") == "Command mode active."
+        assert daemon.handle_transcript("type on screen") == "Dictation mode active."
+        daemon.handle_transcript("spoken on screen")
+        assert "spoken on screen" in typer_records[-1]
+        assert daemon.handle_transcript("stop typing on screen") == "Command mode active."
+        daemon.handle_transcript("type this instant note")
+        assert typer_records[-1] == "instant note"
         gate_msg = daemon.handle_transcript("turn off the pc")
         assert "confirm" in gate_msg.lower() and "passcode" in gate_msg.lower()
         assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM

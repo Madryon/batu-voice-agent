@@ -26,6 +26,14 @@ class RouteResult:
 
 
 _CHAIN_SPLIT_RE = re.compile(r"\s+\band\s+then\b\s+", re.IGNORECASE)
+_SOFT_CHAIN_SPLIT_RE = re.compile(
+    r"\s*,\s*|\s+\band\s+(?=(?:open|launch|start|close|exit|quit|search|google|go\s+to|type|turn\s+off|shut\s*down|restart)\b)",
+    re.IGNORECASE,
+)
+_APP_MULTI_CLAUSE_RE = re.compile(
+    r",|\band\s+(?:open|launch|start|close|exit|quit|go\s+to|turn\s+off|shut\s*down|restart)\b",
+    re.IGNORECASE,
+)
 
 _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     # Learning loop
@@ -46,6 +54,8 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     (re.compile(r"^lock(?:\s+(?:the\s+)?screen|\s+pc)?$", re.I),
      "system_power", {"action": "lock"}),
     # One-shot typing & raw CLI (preserve inner text case cleanly)
+    (re.compile(r"^type\s+(?:this(?:\s+and\s+then)?|on\s+(?:the\s+)?screen)[:,\s]+(?P<text>.+)$", re.I),
+     "type_text", {}),
     (re.compile(r"^type\s+(?P<text>.+)$", re.I), "type_text", {}),
     (re.compile(r"^run\s+command\s+(?P<cmd>.+)$", re.I), "raw_cli", {}),
     (re.compile(r"^run\s+python\s+(?P<target>.+)$", re.I), "dev_cli", {"action": "run_python"}),
@@ -84,6 +94,8 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     (re.compile(r"^(?:close|exit|quit)\s+(?:(?:this|the|current|active)\s+)?(?:app|application|window)$", re.I),
      "close_app", {"name": ""}),
     (re.compile(r"^(?:close|exit|quit|kill)\s+(?P<name>.+)$", re.I), "close_app", {}),
+    (re.compile(r"^(?:open|launch|start|go\s+to|visit)\s+(?P<name>.+?)\s+(?:in|on|via)\s+(?P<browser>browser|brave|chrome|edge)$", re.I),
+     "open_app", {}),
     (re.compile(r"^(?:open|launch|start|go\s+to|visit)\s+(?P<name>.+)$", re.I), "open_app", {}),
 )
 
@@ -122,8 +134,14 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
 
 _CONFIRM_SET = frozenset(("confirm", "yes confirm", "confirm please", "yes", "yes please", "yeah"))
 _CANCEL_SET = frozenset(("cancel", "never mind", "abort", "no cancel", "no"))
-_DICTATION_ON = frozenset(("start typing", "dictation mode", "dictation on"))
-_DICTATION_OFF = frozenset(("stop typing", "command mode", "dictation off"))
+_DICTATION_ON = frozenset((
+    "start typing", "start typing on screen", "type on screen", "type on the screen",
+    "type this", "dictation mode", "dictation on",
+))
+_DICTATION_OFF = frozenset((
+    "stop typing", "stop typing on screen", "stop type", "exit typing",
+    "end typing", "command mode", "dictation off",
+))
 _SLEEP_SET = frozenset(("go to sleep", "sleep mode"))
 _WHISPER_ON = frozenset(("whisper mode", "whisper mode on", "enable whisper mode"))
 _WHISPER_OFF = frozenset(("normal mode", "whisper mode off", "disable whisper mode"))
@@ -247,6 +265,17 @@ class CommandRouter:
         parsed: list[ParsedStep] = []
         for clause in clauses:
             step = self.parse_single(clause)
+            should_try_split = (
+                step is None
+                or (step.tool in ("open_app", "close_app") and _APP_MULTI_CLAUSE_RE.search(clause) is not None)
+            )
+            if should_try_split and _SOFT_CHAIN_SPLIT_RE.search(clause):
+                sub_clauses = [c.strip() for c in _SOFT_CHAIN_SPLIT_RE.split(clause) if c.strip()]
+                if len(sub_clauses) >= 2:
+                    sub_steps = [self.parse_single(sc) for sc in sub_clauses]
+                    if all(st is not None for st in sub_steps):
+                        parsed.extend(st for st in sub_steps if st is not None)
+                        continue
             if step is None:
                 return RouteResult(kind="unknown", reply=f"Not understood: {raw}", raw=raw)
             parsed.append(step)

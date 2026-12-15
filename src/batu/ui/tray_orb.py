@@ -4,6 +4,7 @@ from __future__ import annotations
 import gc
 import importlib.util
 import logging
+import platform
 import queue
 import threading
 from typing import Any, Callable, Mapping, Optional
@@ -20,14 +21,14 @@ ORB_COLORS: Mapping[AgentState, str] = {
 
 
 class StatusOrb:
-    """Minimal always-on-top interactive Batu HUD & collapsible dot pill (<20 MB RAM, static redraw)."""
+    """Compact translucent Liquid-Glass floating Batu HUD & collapsible pill (<20 MB RAM)."""
 
     _STATE_LABELS: Mapping[AgentState, str] = {
-        AgentState.SLEEP: "SLEEP — Say 'Hey Jarvis' or click Wake",
-        AgentState.COMMAND: "COMMAND — Speak or type a command",
-        AgentState.DICTATION: "DICTATION — Speaking types ('stop typing' exits)",
-        AgentState.AWAITING_CONFIRM: "CONFIRM — Say 'confirm' or 'cancel' (5s)",
-        AgentState.MUTED: "MUTED — Click Mute to resume",
+        AgentState.SLEEP: "SLEEP — Say 'Hey Batu'",
+        AgentState.COMMAND: "COMMAND — Listening",
+        AgentState.DICTATION: "TYPING — Speak to type",
+        AgentState.AWAITING_CONFIRM: "PASSCODE — Say code / cancel",
+        AgentState.MUTED: "MUTED — Click Mute",
     }
 
     def __init__(
@@ -92,60 +93,185 @@ class StatusOrb:
         after_id: Optional[str] = None
         last_color = ""
         expanded = True
+        glass_levels = (0.68, 0.44, 0.86)
+        glass_idx = 0
+        drag_offset = [0, 0]
+        outer: Any = None
+        hdr: Any = None
+        body: Any = None
+        dot_can: Any = None
+        dot: Any = None
+        state_lbl: Any = None
+        heard_lbl: Any = None
+        out_lbl: Any = None
+        cmd_row: Any = None
+        cmd_entry: Any = None
+        run_btn: Any = None
+        btn: Any = None
+        _drag_start: Any = None
+        _drag_move: Any = None
+        _focus_entry: Any = None
+        _enter_glass: Any = None
+        _leave_glass: Any = None
+        _cycle_glass: Any = None
+        _pill_toggle: Any = None
+        _submit_cmd: Any = None
+        _drain_changes: Any = None
         try:
             import tkinter as tk
             tk_mod = tk
             tk.NoDefaultRoot()
             root = tk.Tk()
-            root.title("Batu — Offline Voice & PC Agent")
-            root.configure(bg="#0f172a")
+            root.title("Batu")
+            glass_bg = "#0b1220"
+            hdr_bg = "#131e33"
+            rim_bg = "#2d3b55"
+            entry_bg = "#162238"
+            root.configure(bg=rim_bg)
+            root.overrideredirect(True)
             root.attributes("-topmost", True)
             try:
-                root.attributes("-toolwindow", True)
+                root.attributes("-alpha", glass_levels[glass_idx])
             except Exception:
                 pass
             root.resizable(False, False)
             sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-            win_w, win_h = 410, 175
-            root.geometry(f"{win_w}x{win_h}+{max(0, sw - win_w - 20)}+{max(0, sh - win_h - 68)}")
+            win_w, win_h = 356, 114
+            pill_w, pill_h = 186, 28
+            root.geometry(f"{win_w}x{win_h}+{max(0, sw - win_w - 22)}+{max(0, sh - win_h - 68)}")
 
-            hdr = tk.Frame(root, bg="#1e293b", padx=8, pady=6)
+            if platform.system() == "Windows":
+                try:
+                    import ctypes
+                    root.update_idletasks()
+                    hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+                    pref = ctypes.c_int(2)  # DWMWCP_ROUND on Windows 11
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+                except Exception:
+                    pass
+
+            outer = tk.Frame(root, bg=glass_bg, bd=0, highlightthickness=1, highlightbackground=rim_bg)
+            outer.pack(fill="both", expand=True)
+
+            hdr = tk.Frame(outer, bg=hdr_bg, padx=6, pady=3)
             hdr.pack(fill="x")
-            dot_can = tk.Canvas(hdr, width=18, height=18, bg="#1e293b", highlightthickness=0)
-            dot_can.pack(side="left")
-            dot = dot_can.create_oval(2, 2, 16, 16, fill=self.current_color, outline="#ffffff", width=1)
+            dot_can = tk.Canvas(hdr, width=14, height=14, bg=hdr_bg, highlightthickness=0)
+            dot_can.pack(side="left", padx=(0, 4))
+            dot = dot_can.create_oval(2, 2, 12, 12, fill=self.current_color, outline="#e2e8f0", width=1)
             last_color = self.current_color
 
             state_lbl = tk.Label(
                 hdr, text=self._STATE_LABELS.get(self._state, self._state.value),
-                bg="#1e293b", fg="#f8fafc", font=("Segoe UI", 9, "bold"), anchor="w",
+                bg=hdr_bg, fg="#f1f5f9", font=("Segoe UI", 8, "bold"), anchor="w",
             )
-            state_lbl.pack(side="left", padx=(6, 4), fill="x", expand=True)
+            state_lbl.pack(side="left", fill="x", expand=True)
 
-            body = tk.Frame(root, bg="#0f172a", padx=10, pady=6)
+            def _drag_start(evt: Any) -> None:
+                if root is None:
+                    return
+                drag_offset[0] = int(evt.x_root) - int(root.winfo_x())
+                drag_offset[1] = int(evt.y_root) - int(root.winfo_y())
+
+            def _drag_move(evt: Any) -> None:
+                if root is None:
+                    return
+                nx = max(0, min(sw - 60, int(evt.x_root) - drag_offset[0]))
+                ny = max(0, min(sh - 30, int(evt.y_root) - drag_offset[1]))
+                root.geometry(f"+{nx}+{ny}")
+
+            def _enter_glass(_evt: Any = None) -> None:
+                if root is not None:
+                    try:
+                        root.attributes("-alpha", max(glass_levels[glass_idx], 0.88))
+                    except Exception:
+                        pass
+
+            def _leave_glass(_evt: Any = None) -> None:
+                if root is None or cmd_entry is None:
+                    return
+                try:
+                    if root.focus_get() != cmd_entry:
+                        root.attributes("-alpha", glass_levels[glass_idx])
+                except Exception:
+                    pass
+
+            def _cycle_glass() -> None:
+                nonlocal glass_idx
+                glass_idx = (glass_idx + 1) % len(glass_levels)
+                pct = int(round(glass_levels[glass_idx] * 100))
+                if root is not None:
+                    try:
+                        root.attributes("-alpha", glass_levels[glass_idx])
+                    except Exception:
+                        pass
+                if out_lbl is not None:
+                    out_lbl.config(text=f"Output: Glass opacity {pct}% (drag bar to move).")
+
+            def _pill_toggle() -> None:
+                nonlocal expanded
+                if root is None or body is None:
+                    return
+                expanded = not expanded
+                cx = max(0, min(sw - (win_w if expanded else pill_w), int(root.winfo_x())))
+                cy = max(0, min(sh - (win_h if expanded else pill_h) - 24, int(root.winfo_y())))
+                if expanded:
+                    body.pack(fill="both", expand=True)
+                    root.geometry(f"{win_w}x{win_h}+{cx}+{cy}")
+                else:
+                    body.pack_forget()
+                    root.geometry(f"{pill_w}x{pill_h}+{cx}+{cy}")
+
+            for label, cb, bg in (
+                ("Wake", lambda: self._on_wake() if self._on_wake else None, "#166534"),
+                ("Whsp", lambda: self._on_toggle_whisper() if self._on_toggle_whisper else None, "#1e293b"),
+                ("Mute", lambda: self._on_toggle_mute() if self._on_toggle_mute else None, "#1e293b"),
+                ("Glass", _cycle_glass, "#1e293b"),
+                ("Pill", _pill_toggle, "#1e293b"),
+                ("X", lambda: self._on_exit() if self._on_exit else root.quit(), "#7f1d1d"),
+            ):
+                btn = tk.Button(
+                    hdr, text=label, command=cb, bg=bg, fg="#e2e8f0",
+                    activebackground="#334155", activeforeground="#ffffff",
+                    relief="flat", bd=0, font=("Segoe UI", 7, "bold"), padx=4, pady=1,
+                )
+                btn.pack(side="left", padx=(2, 0))
+
+            body = tk.Frame(outer, bg=glass_bg, padx=8, pady=4)
             body.pack(fill="both", expand=True)
 
             heard_lbl = tk.Label(
-                body, text="Heard: (speak into mic or type a command below)",
-                bg="#0f172a", fg="#93c5fd", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=386,
+                body, text="Heard: ready...",
+                bg=glass_bg, fg="#7dd3fc", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=336,
             )
-            heard_lbl.pack(fill="x", pady=(0, 3))
+            heard_lbl.pack(fill="x", pady=(0, 2))
 
             out_lbl = tk.Label(
-                body, text="Output: Ready. Try 'open notepad', 'list files', or 'help'.",
-                bg="#0f172a", fg="#cbd5e1", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=386,
+                body, text="Output: Say 'open whatsapp' or 'type this ...' (drag anywhere)",
+                bg=glass_bg, fg="#e2e8f0", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=336,
             )
-            out_lbl.pack(fill="x", pady=(0, 6))
+            out_lbl.pack(fill="x", pady=(0, 4))
 
-            cmd_row = tk.Frame(body, bg="#0f172a")
-            cmd_row.pack(fill="x", pady=(0, 6))
+            cmd_row = tk.Frame(body, bg=glass_bg)
+            cmd_row.pack(fill="x")
             cmd_entry = tk.Entry(
-                cmd_row, bg="#1e293b", fg="#f8fafc", insertbackground="#f8fafc",
-                relief="flat", font=("Segoe UI", 9),
+                cmd_row, bg=entry_bg, fg="#f8fafc", insertbackground="#38bdf8",
+                relief="flat", highlightthickness=1, highlightbackground="#334155", font=("Segoe UI", 8),
             )
-            cmd_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
+            cmd_entry.pack(side="left", fill="x", expand=True, ipady=2, padx=(0, 4))
+
+            def _focus_entry(_evt: Any = None) -> None:
+                if root is None or cmd_entry is None:
+                    return
+                try:
+                    root.focus_force()
+                    cmd_entry.focus_set()
+                    root.attributes("-alpha", 0.90)
+                except Exception:
+                    pass
 
             def _submit_cmd(_evt: Any = None) -> None:
+                if cmd_entry is None:
+                    return
                 txt = cmd_entry.get().strip()
                 if not txt:
                     return
@@ -153,45 +279,23 @@ class StatusOrb:
                 if self._on_command is not None:
                     self._on_command(txt)
 
+            cmd_entry.bind("<Button-1>", _focus_entry)
+            cmd_entry.bind("<FocusOut>", _leave_glass)
             cmd_entry.bind("<Return>", _submit_cmd)
-            tk.Button(
+
+            run_btn = tk.Button(
                 cmd_row, text="Run", command=_submit_cmd,
-                bg="#2563eb", fg="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=10,
-            ).pack(side="right")
+                bg="#0284c7", fg="#ffffff", relief="flat", bd=0, font=("Segoe UI", 8, "bold"), padx=8, pady=1,
+            )
+            run_btn.pack(side="right")
 
-            btn_row = tk.Frame(body, bg="#0f172a")
-            btn_row.pack(fill="x")
-
-            def _pill_toggle() -> None:
-                nonlocal expanded
-                expanded = not expanded
-                if expanded:
-                    root.overrideredirect(False)
-                    try:
-                        root.attributes("-toolwindow", True)
-                    except Exception:
-                        pass
-                    body.pack(fill="both", expand=True)
-                    root.geometry(f"{win_w}x{win_h}+{max(0, sw - win_w - 20)}+{max(0, sh - win_h - 68)}")
-                else:
-                    body.pack_forget()
-                    root.overrideredirect(True)
-                    root.geometry(f"220x32+{max(0, sw - 240)}+{max(0, sh - 80)}")
-
-            for label, cb, bg in (
-                ("Wake", lambda: self._on_wake() if self._on_wake else None, "#166534"),
-                ("Whisper", lambda: self._on_toggle_whisper() if self._on_toggle_whisper else None, "#334155"),
-                ("Mute", lambda: self._on_toggle_mute() if self._on_toggle_mute else None, "#334155"),
-                ("Pill", _pill_toggle, "#334155"),
-                ("Exit Batu", lambda: self._on_exit() if self._on_exit else root.quit(), "#991b1b"),
-            ):
-                tk.Button(
-                    btn_row, text=label, command=cb, bg=bg, fg="#f8fafc",
-                    relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=2,
-                ).pack(side="left", padx=(0, 5))
-
+            for drag_w in (outer, hdr, dot_can, state_lbl, body, heard_lbl, out_lbl):
+                drag_w.bind("<ButtonPress-1>", _drag_start)
+                drag_w.bind("<B1-Motion>", _drag_move)
             hdr.bind("<Double-Button-1>", lambda _e: _pill_toggle())
             state_lbl.bind("<Double-Button-1>", lambda _e: _pill_toggle())
+            root.bind("<Enter>", _enter_glass)
+            root.bind("<Leave>", _leave_glass)
             root.protocol("WM_DELETE_WINDOW", _pill_toggle)
 
             def _drain_changes() -> None:
@@ -216,9 +320,9 @@ class StatusOrb:
                         elif cmd == "feedback":
                             heard, output = payload
                             if heard is not None:
-                                heard_lbl.config(text=f"Heard: {str(heard)[:110]}")
+                                heard_lbl.config(text=f"Heard: {str(heard)[:95]}")
                             if output is not None:
-                                out_lbl.config(text=f"Output: {str(output)[:160]}")
+                                out_lbl.config(text=f"Output: {str(output)[:135]}")
                 except queue.Empty:
                     pass
                 # Static poll only drains queued state/feedback updates every 200ms (zero 60fps animations)
@@ -242,9 +346,10 @@ class StatusOrb:
                     root.destroy()
                 except Exception:
                     pass
-            _drain_changes = _pill_toggle = _submit_cmd = None
-            dot_can = dot = state_lbl = heard_lbl = out_lbl = None
-            cmd_entry = cmd_row = btn_row = hdr = body = btn = None
+            _drag_start = _drag_move = _focus_entry = _enter_glass = _leave_glass = None
+            _cycle_glass = _pill_toggle = _submit_cmd = _drain_changes = None
+            dot_can = dot = state_lbl = heard_lbl = out_lbl = run_btn = None
+            cmd_entry = cmd_row = hdr = body = outer = btn = None
             root = None
             if tk_mod is not None:
                 try:

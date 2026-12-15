@@ -52,7 +52,7 @@ stt:
   eco_auto_unload_s: 90
   command_idle_timeout_s: 45     # Drop COMMAND -> SLEEP after 45s inactivity
   no_speech_prob_max: 0.70
-  initial_prompt: "hey batu, open gemini, close gemini, open whatsapp, open youtube, open brave, open chrome, open browser, go to browser and search, open vscode, close vscode, close settings, close claude, close antigravity, shut down pc, turn off pc, 1828, start typing, stop typing, whisper mode, confirm, cancel, exit batu"
+  initial_prompt: "Hey Batu. WhatsApp Web, Gemini, Claude, Brave, Chrome, YouTube, Antigravity, VS Code, Settings, type on screen, 1828."
 
 safety:
   confirm_timeout_s: 15.0        # Tier-3 DESTRUCTIVE confirmation window (say passcode / confirm)
@@ -103,25 +103,18 @@ app_aliases:
 
 hotwords:
   - "hey batu"
+  - "open whatsapp web"
   - "open gemini"
-  - "close gemini"
-  - "open whatsapp"
-  - "open youtube"
+  - "open claude"
   - "open brave"
-  - "open chrome"
-  - "open browser"
   - "open vscode"
+  - "open youtube"
+  - "close gemini"
   - "close vscode"
   - "close settings"
-  - "close claude"
-  - "close antigravity"
-  - "close browser"
-  - "go to browser and search"
+  - "type on screen"
+  - "type this"
+  - "stop typing"
   - "turn off pc"
   - "1828"
-  - "start typing"
-  - "stop typing"
-  - "whisper mode"
-  - "confirm"
-  - "cancel"
   - "exit batu"

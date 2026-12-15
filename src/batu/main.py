@@ -466,6 +466,7 @@ class BatuDaemon:
             if routed.mode_delta == "DICTATION":
                 self.state_machine.enter_dictation()
                 self.chimes.play("dictation_on")
+                self.speaker.say("Ready to type on screen")
             elif routed.mode_delta == "SLEEP":
                 self.state_machine.sleep()
             else:

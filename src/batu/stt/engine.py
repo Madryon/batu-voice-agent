@@ -23,6 +23,8 @@ _PHANTOM_EXACT = frozenset({
     "subscribe",
     "subscribe to my channel",
     "thanks for listening",
+    "see you in the next video",
+    "and see you in the next video",
     "subtitles by",
     "amara.org",
     "bye",
@@ -33,7 +35,10 @@ _PHANTOM_EXACT = frozenset({
     "uh",
     "um",
 })
-_REPEAT_LOOP_RE = re.compile(r"\b(\w+(?:\s+\w+){0,2})\b(?:\s+\1){3,}", re.IGNORECASE)
+_REPEAT_LOOP_RE = re.compile(
+    r"\b(\w+)\b(?:\s+\1){3,}|\b(\w+\s+\w+(?:\s+\w+)?)\b(?:\s+\2){2,}",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)

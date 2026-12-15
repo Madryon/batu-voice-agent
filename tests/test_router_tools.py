@@ -237,3 +237,29 @@ def test_apps_web_sites_pwa_close_settings_vscode_and_explorer_safety() -> None:
     assert _match_wake_phrase("hey batu, open youtube", "hey_batu") == (True, "open youtube")
     assert _match_wake_phrase("hey jarvis", "hey_batu") == (False, "")
 
+    # Comma / 'and' multi-command chaining & WhatsApp Web / VS Code separation
+    combo = router.route("close vscode, open whatsapp")
+    assert combo.kind == "steps" and len(combo.steps) == 2
+    assert combo.steps[0].tool == "close_app" and combo.steps[0].args["name"] == "vscode"
+    assert combo.steps[1].tool == "open_app" and combo.steps[1].args["name"] == "whatsapp"
+
+    multi_open = router.route("open claude and open gemini")
+    assert len(multi_open.steps) == 2
+    assert multi_open.steps[0].args["name"] == "claude"
+    assert multi_open.steps[1].args["name"] == "gemini"
+
+    wa_web = router.route("open whatsapp web")
+    assert wa_web.steps[0].tool == "open_app" and wa_web.steps[0].args["name"] == "whatsapp web"
+
+    # Typing on screen / "type this" continuous & one-shot triggers
+    assert router.route("type on screen").mode_delta == "DICTATION"
+    assert router.route("type this").mode_delta == "DICTATION"
+    assert router.route("stop typing on screen").mode_delta == "COMMAND"
+
+    t1 = router.route("type this hello my friend")
+    assert t1.steps[0].tool == "type_text" and t1.steps[0].args["text"] == "hello my friend"
+    t2 = router.route("type this and then welcome back")
+    assert t2.steps[0].tool == "type_text" and t2.steps[0].args["text"] == "welcome back"
+    t3 = router.route("type on screen test message")
+    assert t3.steps[0].tool == "type_text" and t3.steps[0].args["text"] == "test message"
+
