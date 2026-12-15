@@ -1317,29 +1317,32 @@ def run_selftest(cfg: BraveConfig) -> int:
         def log_message(self, *a):
             pass
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-    port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log = logging.getLogger("brave_agent.selftest")
-    with tempfile.TemporaryDirectory() as pd:
-        tcfg = BraveConfig(profile_dir=Path(pd) / "prof", screenshots_dir=Path(pd) / "shots", vault_path=Path(pd) / "v.enc")
-        svc = BraveService(tcfg, log, headless_test=True)
-        try:
-            svc.start()
-            svc.submit(lambda b: b.goto(f"http://127.0.0.1:{port}/signup"))
-            st1 = svc.submit(lambda b: b.inspect_page())
-            check(st1.has_email and st1.has_username and st1.password_count == 2 and st1.gate_reason is None,
-                  "form_ins", "detects signup email+username+2 passwords cleanly")
-            filled = svc.submit(lambda b: b.fill_auth_fields("a@b.com", "user_1", "Str0ng!Pass#99", mode="signup"))
-            check(set(filled) >= {"email", "username", "password", "confirm_password"},
-                  "form_fill", f"filled fields={filled}")
-            svc.submit(lambda b: b.goto(f"http://127.0.0.1:{port}/gate"))
-            st2 = svc.submit(lambda b: b.inspect_page())
-            check(st2.captcha_detected and st2.gate_reason is not None,
-                  "gate_det", "flags CAPTCHA/human gate cleanly without bypassing")
-        finally:
-            svc.stop()
-            srv.shutdown()
+    if importlib.util.find_spec("playwright") is None:
+        say("SKIP  browser_e2e playwright not installed (running headless unit checks)")
+    else:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        log = logging.getLogger("brave_agent.selftest")
+        with tempfile.TemporaryDirectory() as pd:
+            tcfg = BraveConfig(profile_dir=Path(pd) / "prof", screenshots_dir=Path(pd) / "shots", vault_path=Path(pd) / "v.enc")
+            svc = BraveService(tcfg, log, headless_test=True)
+            try:
+                svc.start()
+                svc.submit(lambda b: b.goto(f"http://127.0.0.1:{port}/signup"))
+                st1 = svc.submit(lambda b: b.inspect_page())
+                check(st1.has_email and st1.has_username and st1.password_count == 2 and st1.gate_reason is None,
+                      "form_ins", "detects signup email+username+2 passwords cleanly")
+                filled = svc.submit(lambda b: b.fill_auth_fields("a@b.com", "user_1", "Str0ng!Pass#99", mode="signup"))
+                check(set(filled) >= {"email", "username", "password", "confirm_password"},
+                      "form_fill", f"filled fields={filled}")
+                svc.submit(lambda b: b.goto(f"http://127.0.0.1:{port}/gate"))
+                st2 = svc.submit(lambda b: b.inspect_page())
+                check(st2.captcha_detected and st2.gate_reason is not None,
+                      "gate_det", "flags CAPTCHA/human gate cleanly without bypassing")
+            finally:
+                svc.stop()
+                srv.shutdown()
 
     say(f"\n{passed}/{passed + failed} checks passed.")
     return EXIT_RUNTIME if failed else EXIT_OK
