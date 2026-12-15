@@ -3,6 +3,21 @@ paths:
   models_dir: "./models"
   db_path: "./data/batu_memory.db"
   log_dir: "./data/logs"
+  screenshots_dir: "./data/screenshots"
+
+hybrid_brain:
+  enabled: true
+  offline_mode: false
+  local_llm_url: "http://127.0.0.1:11434"
+  local_llm_model: "qwen2.5:3b"
+  timeout_s: 8.0
+  cloud_backoff_s: 60.0
+
+peer_bridge:
+  enabled: false
+  bind_host: "127.0.0.1"
+  port: 8765
+  peers: {}
 
 hardware:
   eco_ram_threshold_gb: 2.0      # Auto-engage Eco Mode (tiny.en + 90s unload) if free RAM < 2.0 GB

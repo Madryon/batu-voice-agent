@@ -1,6 +1,7 @@
 """Typed YAML configuration loader and hardware Eco Mode resolver."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -15,6 +16,7 @@ class PathsConfig:
     models_dir: Path = REPO_ROOT / "models"
     db_path: Path = REPO_ROOT / "data" / "batu_memory.db"
     log_dir: Path = REPO_ROOT / "data" / "logs"
+    screenshots_dir: Path = REPO_ROOT / "data" / "screenshots"
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,28 @@ class FilesystemConfig:
 
 
 @dataclass(frozen=True)
+class APIConfig:
+    hybrid_enabled: bool = True
+    offline_mode: bool = False
+    local_llm_url: str = "http://127.0.0.1:11434"
+    local_llm_model: str = "qwen2.5:3b"
+    gemini_keys: tuple[str, ...] = ()
+    groq_keys: tuple[str, ...] = ()
+    openrouter_keys: tuple[str, ...] = ()
+    timeout_s: float = 8.0
+    cloud_backoff_s: float = 60.0
+
+
+@dataclass(frozen=True)
+class PeerConfig:
+    enabled: bool = False
+    bind_host: str = "127.0.0.1"
+    port: int = 8765
+    token: str = ""
+    peers: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class BatuConfig:
     paths: PathsConfig = field(default_factory=PathsConfig)
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
@@ -111,6 +135,8 @@ class BatuConfig:
     safety: SafetyConfig = field(default_factory=SafetyConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     filesystem: FilesystemConfig = field(default_factory=FilesystemConfig)
+    api: APIConfig = field(default_factory=APIConfig)
+    peer: PeerConfig = field(default_factory=PeerConfig)
     app_aliases: Mapping[str, str] = field(default_factory=lambda: {
         "chrome": "chrome.exe",
         "brave": "brave.exe",
@@ -165,10 +191,41 @@ def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return val if isinstance(val, Mapping) else {}
 
 
+def load_env_map(env_path: Optional[Path] = None) -> dict[str, str]:
+    """Read key=value entries from a portable .env file overlaid with process env vars."""
+    out: dict[str, str] = {}
+    target = (env_path or (REPO_ROOT / ".env"))
+    if target.is_file():
+        for raw_ln in target.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln.startswith("#") or "=" not in ln:
+                continue
+            k, v = ln.split("=", 1)
+            key = k.strip()
+            val = v.strip().strip('"').strip("'")
+            if key:
+                out[key] = val
+    for k, v in os.environ.items():
+        if v:
+            out[k] = v
+    return out
+
+
+def _split_keys(raw_multi: str, raw_single: str) -> tuple[str, ...]:
+    vals: list[str] = []
+    for chunk in f"{raw_multi},{raw_single}".split(","):
+        tok = chunk.strip()
+        if tok and tok not in vals:
+            vals.append(tok)
+    return tuple(vals)
+
+
 def load_config(config_path: Optional[Path] = None) -> BatuConfig:
-    """Load config.yaml cleanly into strongly-typed dataclasses."""
+    """Load config.yaml + portable .env cleanly into strongly-typed dataclasses."""
     path = (config_path or (REPO_ROOT / "config.yaml")).resolve()
-    base_dir = path.parent
+    base_dir = Path(os.environ["BATU_HOME"]).expanduser().resolve() if os.environ.get("BATU_HOME") else path.parent
+    data_base = Path(os.environ["BATU_DATA_DIR"]).expanduser().resolve() if os.environ.get("BATU_DATA_DIR") else base_dir
+    env_map = load_env_map(base_dir / ".env")
     raw: Mapping[str, Any] = {}
     if path.is_file():
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -178,8 +235,9 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     p_raw = _section(raw, "paths")
     paths = PathsConfig(
         models_dir=_resolve_rel(p_raw.get("models_dir", "./models"), base_dir),
-        db_path=_resolve_rel(p_raw.get("db_path", "./data/batu_memory.db"), base_dir),
-        log_dir=_resolve_rel(p_raw.get("log_dir", "./data/logs"), base_dir),
+        db_path=_resolve_rel(p_raw.get("db_path", "./data/batu_memory.db"), data_base),
+        log_dir=_resolve_rel(p_raw.get("log_dir", "./data/logs"), data_base),
+        screenshots_dir=_resolve_rel(p_raw.get("screenshots_dir", "./data/screenshots"), data_base),
     )
 
     hw_raw = _section(raw, "hardware")
@@ -263,6 +321,35 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
         max_index_files=int(fs_raw.get("max_index_files", 5000)),
     )
 
+    api_raw = _section(raw, "hybrid_brain")
+    offline_env = env_map.get("OFFLINE_MODE", "").lower() in ("1", "true", "yes")
+    api_cfg = APIConfig(
+        hybrid_enabled=bool(api_raw.get("enabled", True)),
+        offline_mode=offline_env or bool(api_raw.get("offline_mode", False)),
+        local_llm_url=str(env_map.get("LOCAL_LLM_URL") or api_raw.get("local_llm_url", "http://127.0.0.1:11434")).rstrip("/"),
+        local_llm_model=str(env_map.get("LOCAL_LLM_MODEL") or api_raw.get("local_llm_model", "qwen2.5:3b")),
+        gemini_keys=_split_keys(env_map.get("GEMINI_API_KEYS", ""), env_map.get("GEMINI_API_KEY", "")),
+        groq_keys=_split_keys(env_map.get("GROQ_API_KEYS", ""), env_map.get("GROQ_API_KEY", "")),
+        openrouter_keys=_split_keys(env_map.get("OPENROUTER_API_KEYS", ""), env_map.get("OPENROUTER_API_KEY", "")),
+        timeout_s=float(api_raw.get("timeout_s", 8.0)),
+        cloud_backoff_s=float(api_raw.get("cloud_backoff_s", 60.0)),
+    )
+
+    peer_raw = _section(raw, "peer_bridge")
+    peers_raw = peer_raw.get("peers")
+    peers_map = (
+        {str(k).lower().strip(): str(v).rstrip("/") for k, v in peers_raw.items() if str(v).strip()}
+        if isinstance(peers_raw, Mapping)
+        else {}
+    )
+    peer_cfg = PeerConfig(
+        enabled=bool(peer_raw.get("enabled", False)),
+        bind_host=str(peer_raw.get("bind_host", "127.0.0.1")),
+        port=int(peer_raw.get("port", 8765)),
+        token=str(env_map.get("BATU_PEER_TOKEN") or peer_raw.get("token", "")),
+        peers=peers_map,
+    )
+
     aliases_raw = raw.get("app_aliases")
     aliases = (
         {str(k).lower().strip(): str(v).strip() for k, v in aliases_raw.items()}
@@ -285,6 +372,8 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
         safety=safety,
         ui=ui,
         filesystem=filesystem,
+        api=api_cfg,
+        peer=peer_cfg,
         app_aliases=aliases,
         hotwords=hotwords,
     )

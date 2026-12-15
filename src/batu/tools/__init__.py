@@ -40,7 +40,11 @@ def register_all_tools(
         index_roots=cfg.filesystem.index_roots,
         max_index_files=cfg.filesystem.max_index_files,
     )
-    cli_obj = system_cli or SystemCLIToolkit(nav_obj)
+    cli_obj = system_cli or SystemCLIToolkit(
+        nav_obj,
+        memory=memory,
+        screenshots_dir=cfg.paths.screenshots_dir,
+    )
 
     register_dictation_tools(registry, typer_obj)
     register_app_web_tools(registry, apps_obj)

@@ -131,6 +131,36 @@ _WINDOW_TITLE_ALIASES: Mapping[str, tuple[str, ...]] = {
     "claude": ("claude",),
 }
 
+_MAC_APPS: Mapping[str, str] = {
+    "brave": "Brave Browser",
+    "chrome": "Google Chrome",
+    "browser": "Safari",
+    "vscode": "Visual Studio Code",
+    "claude": "Claude",
+    "gemini": "Gemini",
+    "antigravity": "Antigravity",
+    "terminal": "Terminal",
+    "settings": "System Settings",
+    "calculator": "Calculator",
+    "explorer": "Finder",
+    "notepad": "TextEdit",
+}
+
+_LINUX_APPS: Mapping[str, tuple[str, ...]] = {
+    "brave": ("brave-browser", "brave"),
+    "chrome": ("google-chrome", "chromium", "chromium-browser"),
+    "browser": ("brave-browser", "google-chrome", "firefox", "chromium"),
+    "vscode": ("code",),
+    "claude": ("claude",),
+    "gemini": ("gemini",),
+    "antigravity": ("antigravity",),
+    "terminal": ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"),
+    "calculator": ("gnome-calculator", "kcalc"),
+    "explorer": ("nautilus", "dolphin", "thunar"),
+    "settings": ("gnome-control-center", "systemsettings"),
+    "notepad": ("gedit", "kate", "mousepad"),
+}
+
 _KNOWN_APP_PATHS: Mapping[str, tuple[str, ...]] = {
     "vscode": (
         r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
@@ -273,6 +303,7 @@ class AppsWebToolkit:
         win_close_fn: Optional[Callable[[int], bool]] = None,
         proc_list_fn: Optional[Callable[[], Sequence[tuple[int, str]]]] = None,
         sleep_fn: Optional[Callable[[float], None]] = None,
+        system_name: Optional[str] = None,
     ) -> None:
         self._aliases = {k.lower().strip(): v for k, v in app_aliases.items()}
         self._startfile = startfile_fn
@@ -287,6 +318,8 @@ class AppsWebToolkit:
         self._win_list_fn = win_list_fn
         self._win_close_fn = win_close_fn
         self._sleep = sleep_fn or time.sleep
+        self._explicit_sys = system_name is not None
+        self._sys = system_name or platform.system()
         self._shortcut_cache: Optional[dict[str, str]] = None
         self._last_opened: str = ""
 
@@ -505,20 +538,63 @@ class AppsWebToolkit:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         self._popen([cmd], **kwargs)
 
+    def _open_unix_app(self, clean: str, key: str) -> Optional[ToolResult]:
+        if self._sys == "Darwin":
+            if key == "browser":
+                for cand in ("Brave Browser", "Google Chrome", "Safari"):
+                    if Path(f"/Applications/{cand}.app").exists() or cand == "Safari":
+                        self._popen(["open", "-a", cand], shell=False)
+                        self._last_opened = key
+                        return ToolResult(True, f"Opened {cand} on macOS.")
+            mac_target = _MAC_APPS.get(key)
+            if mac_target and (Path(f"/Applications/{mac_target}.app").exists() or self._custom_run or self._popen is not subprocess.Popen):
+                self._popen(["open", "-a", mac_target], shell=False)
+                self._last_opened = key
+                return ToolResult(True, f"Opened {mac_target} on macOS.")
+            return None
+
+        if self._sys == "Linux":
+            for cand in _LINUX_APPS.get(key, (key, clean.lower())):
+                hit = shutil.which(cand)
+                if hit:
+                    self._popen([hit], shell=False)
+                    self._last_opened = key
+                    return ToolResult(True, f"Opened {cand} on Linux.")
+            # Scan .desktop launchers via gtk-launch
+            for app_dir in (Path.home() / ".local" / "share" / "applications", Path("/usr/share/applications")):
+                if app_dir.is_dir():
+                    for dfile in app_dir.glob("*.desktop"):
+                        if key in dfile.stem.lower() and shutil.which("gtk-launch"):
+                            self._popen(["gtk-launch", dfile.stem], shell=False)
+                            self._last_opened = key
+                            return ToolResult(True, f"Launched {dfile.stem} on Linux.")
+        return None
+
     def open_app(self, name: str, browser: str = "") -> ToolResult:
         clean = _clean_app_token(name)
         key = self._canonical_key(clean)
         # Prefer installed Desktop/Brave PWA shortcuts (.lnk) on live Windows unless a browser override is given
-        if not browser.strip() and not self._custom_open_url and not self._custom_run and platform.system() == "Windows":
+        if not browser.strip() and not self._custom_open_url and not self._custom_run and self._sys == "Windows":
             sc = self._find_shortcut_only(clean.lower(), key)
             if sc is not None:
                 self._launch_target(sc)
                 self._last_opened = key
                 return ToolResult(True, f"Opened {clean} ({sc}).")
 
+        if self._sys in ("Darwin", "Linux") and (key in _MAC_APPS or key in _LINUX_APPS or key == "browser"):
+            res_unix = self._open_unix_app(clean, key)
+            if res_unix is not None:
+                return res_unix
+
         web_url = self._resolve_web_url(clean)
         if web_url:
             return self.open_url(web_url, label=clean, browser=browser)
+
+        if self._sys in ("Darwin", "Linux"):
+            res_unix = self._open_unix_app(clean, key)
+            if res_unix is not None:
+                return res_unix
+
         target = self._resolve_target(clean)
         self._launch_target(target)
         self._last_opened = key
@@ -625,6 +701,33 @@ class AppsWebToolkit:
             return ToolResult(True, "Closed active app window.")
 
         key = self._canonical_key(raw_clean)
+        if self._sys == "Darwin":
+            mac_app = _MAC_APPS.get(key, raw_clean)
+            res = self._run(["osascript", "-e", f'tell application "{mac_app}" to quit'], capture_output=True, text=True, shell=False)
+            if int(getattr(res, "returncode", 1)) == 0:
+                if self._canonical_key(self._last_opened) == key:
+                    self._last_opened = ""
+                return ToolResult(True, f"Closed {mac_app} on macOS.", undo_hint=f"open {raw_clean}")
+            res2 = self._run(["pkill", "-x", mac_app], capture_output=True, text=True, shell=False)
+            if int(getattr(res2, "returncode", 1)) == 0:
+                return ToolResult(True, f"Closed {mac_app} on macOS.")
+            return ToolResult(False, f"{raw_clean} is not currently running on macOS.")
+
+        if self._sys == "Linux" and (self._explicit_sys or not self._custom_run):
+            closed_ok = False
+            if shutil.which("wmctrl"):
+                r_wm = self._run(["wmctrl", "-c", raw_clean], capture_output=True, text=True, shell=False)
+                closed_ok = int(getattr(r_wm, "returncode", 1)) == 0
+            if not closed_ok:
+                proc_target = _LINUX_APPS.get(key, (raw_clean.lower(),))[0]
+                r_pk = self._run(["pkill", "-f", proc_target], capture_output=True, text=True, shell=False)
+                closed_ok = int(getattr(r_pk, "returncode", 1)) == 0
+            if closed_ok:
+                if self._canonical_key(self._last_opened) == key:
+                    self._last_opened = ""
+                return ToolResult(True, f"Closed {raw_clean} on Linux.")
+            return ToolResult(False, f"{raw_clean} is not currently running on Linux.")
+
         procs = self._get_procs()
         windows = self._get_windows(procs)
 
@@ -723,19 +826,23 @@ class AppsWebToolkit:
 
     def hotkey_action(self, action: str) -> ToolResult:
         act = action.lower().strip()
+        mod = "cmd" if self._sys == "Darwin" else "ctrl"
         keymap: dict[str, tuple[str, ...]] = {
-            "next_tab": ("ctrl", "tab"),
-            "prev_tab": ("ctrl", "shift", "tab"),
-            "close_tab": ("ctrl", "w"),
-            "new_tab": ("ctrl", "t"),
-            "address_bar": ("ctrl", "l"),
-            "switch_window": ("alt", "tab"),
-            "minimize_window": ("cmd", "down"),
+            "next_tab": (mod, "tab"),
+            "prev_tab": (mod, "shift", "tab"),
+            "close_tab": (mod, "w"),
+            "new_tab": (mod, "t"),
+            "address_bar": (mod, "l"),
+            "switch_window": ("cmd", "tab") if self._sys == "Darwin" else ("alt", "tab"),
+            "minimize_window": ("cmd", "m") if self._sys == "Darwin" else ("cmd", "down"),
             "scroll_up": ("page_up",),
             "scroll_down": ("page_down",),
             "volume_up": ("media_volume_up",),
             "volume_down": ("media_volume_down",),
             "volume_mute": ("media_volume_mute",),
+            "play_pause": ("media_play_pause",),
+            "next_track": ("media_next",),
+            "prev_track": ("media_previous",),
         }
         seq = keymap.get(act)
         if seq is None:

@@ -53,6 +53,11 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
      "system_power", {"action": "sleep"}),
     (re.compile(r"^lock(?:\s+(?:the\s+)?screen|\s+pc)?$", re.I),
      "system_power", {"action": "lock"}),
+    # Notes, peers, and app close variants
+    (re.compile(r"^(?:take|add|save|write)\s+(?:a\s+)?note(?:\s+that)?\s+(?P<text>.+)$", re.I),
+     "take_note", {}),
+    (re.compile(r"^(?:on\s+pc|tell\s+pc|send\s+to\s+pc|peer)\s+(?P<peer>[a-z0-9_-]+)\s+(?:to\s+)?(?P<cmd>.+)$", re.I),
+     "send_peer", {}),
     # One-shot typing & raw CLI (preserve inner text case cleanly)
     (re.compile(r"^type\s+(?:this(?:\s+and\s+then)?|on\s+(?:the\s+)?screen)[:,\s]+(?P<text>.+)$", re.I),
      "type_text", {}),
@@ -93,7 +98,8 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
      "hotkey_action", {"action": "close_tab"}),
     (re.compile(r"^(?:close|exit|quit)\s+(?:(?:this|the|current|active)\s+)?(?:app|application|window)$", re.I),
      "close_app", {"name": ""}),
-    (re.compile(r"^(?:close|exit|quit|kill)\s+(?P<name>.+)$", re.I), "close_app", {}),
+    (re.compile(r"^(?:close|exit|quit|kill|turn\s+off)\s+(?:(?:my|the)\s+)?(?P<name>(?!pc\b|computer\b|laptop\b|system\b|batu\b).+)$", re.I),
+     "close_app", {}),
     (re.compile(r"^(?:open|launch|start|go\s+to|visit)\s+(?P<name>.+?)\s+(?:in|on|via)\s+(?P<browser>browser|brave|chrome|edge)$", re.I),
      "open_app", {}),
     (re.compile(r"^(?:open|launch|start|go\s+to|visit)\s+(?P<name>.+)$", re.I), "open_app", {}),
@@ -119,7 +125,31 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "scroll down": ("hotkey_action", {"action": "scroll_down"}),
     "volume up": ("hotkey_action", {"action": "volume_up"}),
     "volume down": ("hotkey_action", {"action": "volume_down"}),
+    "turn down": ("hotkey_action", {"action": "volume_down"}),
     "mute": ("hotkey_action", {"action": "volume_mute"}),
+    "play": ("hotkey_action", {"action": "play_pause"}),
+    "pause": ("hotkey_action", {"action": "play_pause"}),
+    "play pause": ("hotkey_action", {"action": "play_pause"}),
+    "next song": ("hotkey_action", {"action": "next_track"}),
+    "next track": ("hotkey_action", {"action": "next_track"}),
+    "previous song": ("hotkey_action", {"action": "prev_track"}),
+    "previous track": ("hotkey_action", {"action": "prev_track"}),
+    "system info": ("sys_info", {}),
+    "system status": ("sys_info", {}),
+    "check battery": ("sys_info", {}),
+    "check ram": ("sys_info", {}),
+    "check cpu": ("sys_info", {}),
+    "what time is it": ("tell_time", {}),
+    "tell me the time": ("tell_time", {}),
+    "what is the date": ("tell_time", {}),
+    "time": ("tell_time", {}),
+    "list notes": ("list_notes", {}),
+    "show notes": ("list_notes", {}),
+    "take a screenshot": ("take_screenshot", {}),
+    "take screenshot": ("take_screenshot", {}),
+    "screenshot": ("take_screenshot", {}),
+    "read clipboard": ("read_clipboard", {}),
+    "what did i copy": ("read_clipboard", {}),
     "go back": ("fs_back", {}),
     "show current folder": ("fs_show_current", {}),
     "git status": ("dev_cli", {"action": "git_status"}),
@@ -142,7 +172,7 @@ _DICTATION_OFF = frozenset((
     "stop typing", "stop typing on screen", "stop type", "exit typing",
     "end typing", "command mode", "dictation off",
 ))
-_SLEEP_SET = frozenset(("go to sleep", "sleep mode"))
+_SLEEP_SET = frozenset(("sleep", "go to sleep", "sleep mode"))
 _WHISPER_ON = frozenset(("whisper mode", "whisper mode on", "enable whisper mode"))
 _WHISPER_OFF = frozenset(("normal mode", "whisper mode off", "disable whisper mode"))
 _VOICE_ON = frozenset(("voice feedback on", "voice on", "enable voice", "speak on"))

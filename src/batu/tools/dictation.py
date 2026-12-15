@@ -19,11 +19,13 @@ class ClipboardTyper:
         clipboard_set: Optional[Callable[[str], None]] = None,
         send_hotkey_fn: Optional[Callable[..., None]] = None,
         restore_delay_s: float = 0.05,
+        system_name: Optional[str] = None,
     ) -> None:
         self._clip_get = clipboard_get
         self._clip_set = clipboard_set
         self._hotkey = send_hotkey_fn
         self._delay = float(restore_delay_s)
+        self._sys = system_name or platform.system()
 
     def _get_clipboard(self) -> str:
         if self._clip_get is not None:
@@ -63,7 +65,8 @@ class ClipboardTyper:
             prior = ""
         try:
             self._set_clipboard(text)
-            self._trigger_hotkey("ctrl", "v")
+            mod = "cmd" if self._sys == "Darwin" else "ctrl"
+            self._trigger_hotkey(mod, "v")
             if self._delay > 0:
                 time.sleep(self._delay)
             return True
@@ -73,26 +76,42 @@ class ClipboardTyper:
             except Exception:
                 pass
 
+    def read_clipboard(self) -> ToolResult:
+        """Read current text from system clipboard."""
+        try:
+            txt = self._get_clipboard().strip()
+        except Exception as exc:
+            return ToolResult(False, f"Could not read clipboard: {exc}")
+        if not txt:
+            return ToolResult(True, "Clipboard is empty.", data="")
+        preview = txt[:320] + ("..." if len(txt) > 320 else "")
+        return ToolResult(True, f"Clipboard: {preview}", data=txt)
+
     def edit(self, action: str) -> ToolResult:
         """Execute inline dictation editing shortcut or launch on-screen keyboard."""
         act = action.lower().strip()
         if act == "open_keyboard":
-            if platform.system() == "Windows":
+            if self._sys == "Windows":
                 if hasattr(os, "startfile"):
                     os.startfile("osk.exe")  # type: ignore[attr-defined]
                 else:
                     subprocess.Popen(["osk.exe"], shell=False)
                 return ToolResult(True, "Opened Windows On-Screen Keyboard (osk.exe).")
+            if self._sys == "Darwin":
+                subprocess.Popen(["open", "-a", "KeyboardViewer"], shell=False)
+                return ToolResult(True, "Requested macOS Keyboard Viewer.")
             return ToolResult(True, "On-screen keyboard requested.")
 
+        mod = "cmd" if self._sys == "Darwin" else "ctrl"
+        del_word = ("alt", "backspace") if self._sys == "Darwin" else ("ctrl", "backspace")
         mapping: dict[str, tuple[str, ...]] = {
             "backspace": ("backspace",),
-            "delete_word": ("ctrl", "backspace"),
-            "undo": ("ctrl", "z"),
-            "select_all": ("ctrl", "a"),
+            "delete_word": del_word,
+            "undo": (mod, "z"),
+            "select_all": (mod, "a"),
             "new_line": ("enter",),
-            "copy": ("ctrl", "c"),
-            "paste": ("ctrl", "v"),
+            "copy": (mod, "c"),
+            "paste": (mod, "v"),
         }
         seq = mapping.get(act)
         if seq is None:
@@ -119,4 +138,10 @@ def register_dictation_tools(registry: ToolRegistry, typer: ClipboardTyper) -> N
         RiskTier.SAFE,
         lambda args: typer.edit(str(args.get("action", ""))),
         arg_keys=("action",),
+    )
+    registry.register(
+        "read_clipboard",
+        "Read current text in system clipboard",
+        RiskTier.SAFE,
+        lambda _args: typer.read_clipboard(),
     )

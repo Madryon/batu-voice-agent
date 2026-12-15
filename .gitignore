@@ -11,6 +11,8 @@ models/
 *.db-wal
 *.sqlite*
 .venv/
+.venv*/
+.batu_runtime/
 venv/
 env/
 data/

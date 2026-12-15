@@ -1,4 +1,5 @@
-"""Fast deterministic regex + rapidfuzz command router with 'and then' chaining."""
+"""Hybrid router: deterministic regex + rapidfuzz + Tier-2 local/cloud JSON planner."""
 from .command_router import CommandRouter, ParsedStep, RouteResult
+from .hybrid_brain import BrainDecision, HybridBrain
 
-__all__ = ["CommandRouter", "ParsedStep", "RouteResult"]
+__all__ = ["BrainDecision", "CommandRouter", "HybridBrain", "ParsedStep", "RouteResult"]

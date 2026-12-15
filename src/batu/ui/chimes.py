@@ -7,6 +7,8 @@ import logging
 import math
 import platform
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import wave
@@ -132,7 +134,8 @@ class SpeechSpeaker:
                     self._speaking_now = False
                     self._speaking_until = time.monotonic() + self._echo_tail_s
             return
-        if not self._is_win:
+            return
+        if not self._is_win and self._sys_speak_cmd() is None:
             return
         self._ensure_started()
         # Keep only the latest message so spoken prompts never lag behind
@@ -147,16 +150,19 @@ class SpeechSpeaker:
     def _worker(self) -> None:
         com = None
         voice = None
-        try:
-            import pythoncom  # type: ignore[import-not-found]
-            import win32com.client  # type: ignore[import-not-found]
-            com = pythoncom
-            com.CoInitialize()
-            voice = win32com.client.Dispatch("SAPI.SpVoice")
-            voice.Rate = 1
-        except Exception as exc:
-            self._log.debug("Windows SAPI voice unavailable: %s", exc)
-            voice = None
+        if self._is_win:
+            try:
+                import pythoncom  # type: ignore[import-not-found]
+                import win32com.client  # type: ignore[import-not-found]
+                com = pythoncom
+                com.CoInitialize()
+                voice = win32com.client.Dispatch("SAPI.SpVoice")
+                voice.Rate = 1
+            except Exception as exc:
+                self._log.debug("Windows SAPI voice unavailable: %s", exc)
+                voice = None
+
+        mac_say = self._sys_speak_cmd()
 
         try:
             while not self._stop.is_set():
@@ -166,12 +172,17 @@ class SpeechSpeaker:
                     continue
                 if item is _TTS_STOP or self._stop.is_set():
                     break
-                if voice is None or not self.enabled:
+                if not self.enabled:
+                    continue
+                if voice is None and mac_say is None:
                     continue
                 with self._lock:
                     self._speaking_now = True
                 try:
-                    voice.Speak(str(item), 0)
+                    if voice is not None:
+                        voice.Speak(str(item), 0)
+                    elif mac_say is not None:
+                        subprocess.run([*mac_say, str(item)], check=False, shell=False, timeout=10)
                 except Exception as exc:
                     self._log.debug("TTS speak error: %s", exc)
                 finally:
@@ -190,6 +201,17 @@ class SpeechSpeaker:
                     com.CoUninitialize()
                 except Exception:
                     pass
+
+    @staticmethod
+    def _sys_speak_cmd() -> Optional[list[str]]:
+        sys_nm = platform.system()
+        if sys_nm == "Darwin" and shutil.which("say"):
+            return ["say", "-r", "195"]
+        if sys_nm == "Linux":
+            for bin_name in ("spd-say", "espeak-ng", "espeak"):
+                if shutil.which(bin_name):
+                    return [bin_name]
+        return None
 
     def stop(self) -> None:
         self._stop.set()

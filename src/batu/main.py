@@ -24,8 +24,8 @@ from .audio import (
     WakeWordDetector,
 )
 from .config import BatuConfig, RuntimeProfile, load_config, resolve_runtime_profile
-from .core import AgentState, EventBus, MemoryStore, StateMachine, ToolRegistry
-from .router import CommandRouter
+from .core import AgentState, EventBus, MemoryStore, PeerBridgeServer, PeerClient, RiskTier, StateMachine, ToolRegistry, ToolResult
+from .router import CommandRouter, HybridBrain
 from .stt import AutocorrectPipeline, WhisperInt8Engine
 from .tools import ClipboardTyper, ToolSuite, register_all_tools
 from .ui import ChimePlayer, SpeechSpeaker, StatusOrb, TrayController
@@ -196,10 +196,14 @@ class BatuDaemon:
         typer: Optional[ClipboardTyper] = None,
         chimes: Optional[ChimePlayer] = None,
         speaker: Optional[SpeechSpeaker] = None,
+        brain: Optional[HybridBrain] = None,
         orb: Optional[StatusOrb] = None,
         tray: Optional[TrayController] = None,
+        offline: bool = False,
+        serve_peer: bool = False,
     ) -> None:
         self.cfg = cfg
+        self.offline_override = bool(offline)
         self.runtime = runtime or resolve_runtime_profile(cfg)
         self.log = logger or logging.getLogger("batu.daemon")
         self.stop_event = threading.Event()
@@ -247,6 +251,7 @@ class BatuDaemon:
         )
         self.autocorrect = AutocorrectPipeline(memory=self.memory, whitelist=cfg.hotwords, logger=self.log)
         self.router = router or CommandRouter()
+        self.brain = brain or HybridBrain(cfg.api, self.router, cfg.app_aliases, logger=self.log)
         self.registry = ToolRegistry(memory=self.memory, bus=self.bus)
         self.typer = typer or ClipboardTyper()
         self.tools: ToolSuite = register_all_tools(
@@ -256,6 +261,27 @@ class BatuDaemon:
             autocorrect=self.autocorrect,
             typer=self.typer,
         )
+        self.peer_client = PeerClient(cfg.peer.peers, token=cfg.peer.token)
+        self.registry.register(
+            "send_peer",
+            "Forward a voice/text command to another configured Batu PC over LAN",
+            RiskTier.STATE_CHANGING,
+            lambda a: (
+                lambda ok, msg: ToolResult(ok, msg)
+            )(*self.peer_client.send_command(str(a.get("peer", "")), str(a.get("cmd", "")))),
+            arg_keys=("peer", "cmd"),
+        )
+        self._history: list[str] = []
+        self.peer_server: Optional[PeerBridgeServer] = None
+        if cfg.peer.enabled or serve_peer:
+            self.peer_server = PeerBridgeServer(
+                on_command=self.handle_transcript,
+                get_status=lambda: {"state": self.state_machine.state.value, "model": self.runtime.stt_model_name},
+                bind_host=cfg.peer.bind_host,
+                port=cfg.peer.port,
+                token=cfg.peer.token,
+                logger=self.log,
+            )
 
         init_state = (
             AgentState.SLEEP
@@ -496,18 +522,38 @@ class BatuDaemon:
             return routed.reply
 
         if routed.kind != "steps":
-            self.chimes.play("error")
-            return routed.reply
+            dec = self.brain.resolve(
+                text,
+                self.registry,
+                history=self._history,
+                offline_override=self.offline_override,
+            )
+            if dec.kind == "answer" and dec.say:
+                self.chimes.play("done")
+                self.speaker.say(dec.say)
+                self._history.extend((f"User: {text}", f"Batu: {dec.say}"))
+                self._history = self._history[-8:]
+                return dec.say
+            if dec.kind == "plan" and dec.steps:
+                routed_steps = dec.steps
+                planned_say = dec.say
+            else:
+                self.chimes.play("error")
+                return routed.reply
+        else:
+            routed_steps = routed.steps
+            planned_say = ""
 
         messages: list[str] = []
-        for step in routed.steps:
+        speak_tools = frozenset(("sys_info", "tell_time", "list_notes", "take_note", "read_clipboard", "take_screenshot"))
+        for step in routed_steps:
             res = self.registry.execute_or_gate(step.tool, step.args, self.state_machine)
             self.chimes.play("done" if res.ok else "error")
             if self.state_machine.state == AgentState.AWAITING_CONFIRM:
                 if step.tool == "system_power" and self.cfg.safety.shutdown_passcode.strip():
                     act = str(step.args.get("action", "shutdown"))
                     prompt = f"Confirm PC {act}? Say passcode or cancel."
-                    self.speaker.say(f"Confirm turn off. Say your shutdown passcode, or cancel.")
+                    self.speaker.say("Confirm turn off. Say your shutdown passcode, or cancel.")
                     messages.append(prompt)
                 else:
                     self.speaker.say(res.message)
@@ -515,8 +561,15 @@ class BatuDaemon:
                 break
             if step.tool == "cancel_shutdown" and res.ok:
                 self.speaker.say("Shutdown cancelled")
+            elif step.tool in speak_tools and res.ok:
+                self.speaker.say(res.message)
             messages.append(res.message)
-        return " | ".join(messages)
+        combined = " | ".join(messages)
+        if planned_say and all("failed" not in m.lower() for m in messages):
+            self.speaker.say(planned_say)
+        self._history.extend((f"User: {text}", f"Batu: {combined}"))
+        self._history = self._history[-8:]
+        return combined
 
     def _audio_loop(self) -> None:
         try:
@@ -584,9 +637,15 @@ class BatuDaemon:
                 self.chimes.play("error")
 
     def run_voice(self) -> None:
-        """Start UI, audio stream, and STT worker (keeps HUD usable if mic is blocked by OS privacy)."""
+        """Start UI, optional PeerBridge, audio stream, and STT worker."""
         apply_thermal_process_priority(self.cfg.hardware.below_normal_priority)
         self.bus.start()
+        if self.peer_server is not None:
+            try:
+                p_port = self.peer_server.start()
+                self.log.info("PeerBridge listening on %s:%d", self.cfg.peer.bind_host, p_port)
+            except Exception as exc:
+                self.log.warning("PeerBridge unavailable: %s", exc)
         self.orb.start()
         if self.tray is not None:
             self.tray.start()
@@ -608,9 +667,16 @@ class BatuDaemon:
                 threads = (audio_t, stt_t)
                 audio_t.start()
                 stt_t.start()
-                self.chimes.play("wake")
                 if self.state_machine.state == AgentState.COMMAND:
+                    def _warm_stt() -> None:
+                        try:
+                            if not self.stop_event.is_set():
+                                self.stt._ensure_loaded()
+                        except Exception:
+                            pass
+                    threading.Thread(target=_warm_stt, name="batu-stt-warm", daemon=True).start()
                     self.speaker.say("I am listening")
+                self.chimes.play("wake")
                 self.orb.set_feedback(
                     heard=f"Mic ready: {self.audio.device_name}",
                     output=f"I am listening ({self.state_machine.state.value} mode).",
@@ -648,6 +714,8 @@ class BatuDaemon:
         for t in threads:
             t.join(timeout=2.0)
         self.audio.stop()
+        if self.peer_server is not None:
+            self.peer_server.stop()
         self.speaker.stop()
         self.stt.unload()
         self.autocorrect.unload()
@@ -663,7 +731,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=None, help="Path to config.yaml")
     parser.add_argument("--text", action="store_true", help="Interactive text prompt without mic/UI")
     parser.add_argument("--headless", action="store_true", help="Disable tray/orb/chimes UI")
-    parser.add_argument("--dry-check", action="store_true", help="Check hardware budget & offline model readiness")
+    parser.add_argument("--offline", action="store_true", help="Disable cloud LLM fallback (offline STT + local rules/Ollama only)")
+    parser.add_argument("--serve-peer", action="store_true", help="Expose token-authenticated PeerBridge HTTP server")
+    parser.add_argument("--dry-check", action="store_true", help="Check hardware budget, portable paths & model readiness")
     return parser.parse_args(argv)
 
 
@@ -695,10 +765,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         model_dir = cfg.paths.models_dir / runtime.stt_model_name
         silero_ok = (cfg.paths.models_dir / "silero_vad.onnx").is_file()
         stt_ok = (model_dir / "model.bin").is_file()
+        cloud_tags = [
+            name for name, keys in (
+                ("groq", cfg.api.groq_keys),
+                ("gemini", cfg.api.gemini_keys),
+                ("openrouter", cfg.api.openrouter_keys),
+            ) if keys
+        ]
         print(
-            f"Batu Dry-Check | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco Mode: {runtime.eco_mode} | "
+            f"Batu Dry-Check | OS: {platform.system()} | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco: {runtime.eco_mode} | "
             f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s) | "
-            f"Silero ONNX present={silero_ok}"
+            f"Silero ONNX: {silero_ok} | Cloud keys: {', '.join(cloud_tags) or 'none'} | Ollama: {cfg.api.local_llm_url}"
         )
         return 0
 
@@ -716,7 +793,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     pass
             return 0
 
-    daemon = BatuDaemon(cfg, runtime=runtime, headless=bool(args.headless or args.text), logger=log)
+    daemon = BatuDaemon(
+        cfg,
+        runtime=runtime,
+        headless=bool(args.headless or args.text),
+        logger=log,
+        offline=bool(args.offline),
+        serve_peer=bool(args.serve_peer),
+    )
 
     def _sig_handler(_signum: int, _frame: Any) -> None:
         daemon.request_stop()

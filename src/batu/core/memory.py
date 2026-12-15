@@ -55,6 +55,11 @@ class MemoryStore:
                     alias TEXT PRIMARY KEY,
                     target TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    text TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS action_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -149,6 +154,23 @@ class MemoryStore:
         with self._lock:
             rows = self._conn.execute("SELECT alias, target FROM aliases").fetchall()
             return {str(r["alias"]): str(r["target"]) for r in rows}
+
+    # -- Portable quick notes (travels in SQLite on flash drive) --
+    def add_note(self, text: str) -> int:
+        clean = text.strip()
+        if not clean:
+            return 0
+        with self._lock:
+            cur = self._conn.execute("INSERT INTO notes(ts, text) VALUES (?, ?)", (time.time(), clean))
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def list_notes(self, limit: int = 10) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text FROM notes ORDER BY id DESC LIMIT ?", (max(1, int(limit)),)
+            ).fetchall()
+            return [f"#{int(r['id'])}: {str(r['text'])}" for r in rows]
 
     # -- Audit log --
     def log_action(self, tool: str, risk_tier: str, args: Mapping[str, Any], ok: bool, message: str) -> None:
