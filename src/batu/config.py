@@ -52,9 +52,10 @@ class VADConfig:
 @dataclass(frozen=True)
 class WakeWordConfig:
     enabled: bool = True
+    start_asleep: bool = False
     phrase: str = "hey_jarvis"
     model_name: str = "hey_jarvis_v0.1.onnx"
-    threshold: float = 0.50
+    threshold: float = 0.35
     frame_samples: int = 1280
     cooldown_s: float = 1.5
     pause_during_media: bool = True
@@ -201,9 +202,10 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     ww_raw = _section(raw, "wake_word")
     wake_word = WakeWordConfig(
         enabled=bool(ww_raw.get("enabled", True)),
+        start_asleep=bool(ww_raw.get("start_asleep", False)),
         phrase=str(ww_raw.get("phrase", "hey_jarvis")),
         model_name=str(ww_raw.get("model_name", "hey_jarvis_v0.1.onnx")),
-        threshold=float(ww_raw.get("threshold", 0.50)),
+        threshold=float(ww_raw.get("threshold", 0.35)),
         frame_samples=int(ww_raw.get("frame_samples", 1280)),
         cooldown_s=float(ww_raw.get("cooldown_s", 1.5)),
         pause_during_media=bool(ww_raw.get("pause_during_media", True)),

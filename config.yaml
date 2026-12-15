@@ -18,9 +18,9 @@ audio:
   channels: 1
   queue_maxsize: 64
   highpass_hz: 90.0              # Strip fan / AC low-frequency hum
-  target_rms: 0.12
-  normal_max_gain: 14.0
-  whisper_max_gain: 28.0         # Boosted AGC cap in Whisper Mode
+  target_rms: 0.14
+  normal_max_gain: 20.0
+  whisper_max_gain: 35.0         # Boosted AGC cap in Whisper Mode
   preroll_ms: 400                # Preserve quiet initial syllables before VAD trigger
 
 vad:
@@ -32,9 +32,10 @@ vad:
 
 wake_word:
   enabled: true
+  start_asleep: false            # Start active in COMMAND mode on launch; drops to SLEEP when idle
   phrase: "hey_jarvis"
   model_name: "hey_jarvis_v0.1.onnx"
-  threshold: 0.50
+  threshold: 0.35
   frame_samples: 1280            # 80 ms frame size expected by openWakeWord ONNX
   cooldown_s: 1.5
   pause_during_media: true
@@ -49,7 +50,7 @@ stt:
   local_files_only: true         # Strictly offline model loading from ./models/
   auto_unload_s: 150             # Unload INT8 Whisper weights after idle in SLEEP/between commands
   eco_auto_unload_s: 90
-  command_idle_timeout_s: 15     # Drop COMMAND -> SLEEP after 15s inactivity
+  command_idle_timeout_s: 45     # Drop COMMAND -> SLEEP after 45s inactivity
   no_speech_prob_max: 0.70
   initial_prompt: "open chrome, close app, shut down pc, search youtube, type, start typing, stop typing, whisper mode, confirm, cancel, backspace, new line"
 

@@ -43,7 +43,7 @@ def rms_soft_limit_agc(
     chunk: np.ndarray,
     target_rms: float = 0.12,
     max_gain: float = 14.0,
-    noise_floor_rms: float = 0.0005,
+    noise_floor_rms: float = 0.00010,
 ) -> np.ndarray:
     """Amplify whispered/quiet speech via RMS AGC capped with np.tanh soft limiting."""
     x = np.asarray(chunk, dtype=np.float32).reshape(-1)

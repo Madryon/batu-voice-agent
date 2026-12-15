@@ -99,7 +99,6 @@ class BatuDaemon:
         self.bus = bus or EventBus(logger=self.log)
         self.memory = memory or MemoryStore(cfg.paths.db_path)
         self.chimes = chimes or ChimePlayer(enabled=cfg.ui.chimes_enabled and not headless)
-        self.orb = orb or StatusOrb(enabled=cfg.ui.orb_enabled and not headless, logger=self.log)
 
         self.media_guard = media_guard or MediaPlaybackGuard(
             use_pycaw=cfg.wake_word.media_guard_pycaw,
@@ -150,13 +149,28 @@ class BatuDaemon:
             typer=self.typer,
         )
 
-        self.tray: Optional[TrayController] = tray
+        init_state = (
+            AgentState.SLEEP
+            if (cfg.wake_word.start_asleep and self.wake.available)
+            else AgentState.COMMAND
+        )
         self.state_machine = StateMachine(
             command_idle_timeout_s=cfg.stt.command_idle_timeout_s,
             confirm_timeout_s=cfg.safety.confirm_timeout_s,
-            initial_state=AgentState.SLEEP if self.wake.available else AgentState.COMMAND,
+            initial_state=init_state,
             on_change=self._on_state_change,
         )
+        self.orb = orb or StatusOrb(
+            enabled=cfg.ui.orb_enabled and not headless,
+            logger=self.log,
+            initial_state=init_state,
+            on_command=self.submit_ui_command,
+            on_wake=self._wake_from_ui,
+            on_toggle_whisper=self._toggle_whisper_from_ui,
+            on_toggle_mute=self._toggle_mute_from_ui,
+            on_exit=self.request_stop,
+        )
+        self.tray: Optional[TrayController] = tray
         if self.tray is None:
             self.tray = TrayController(
                 get_state=lambda: self.state_machine.state,
@@ -166,6 +180,8 @@ class BatuDaemon:
                 is_media_pause=lambda: self.media_guard.manual_pause,
                 on_toggle_media_pause=self._toggle_media_pause_from_ui,
                 on_exit=self.request_stop,
+                on_wake=self._wake_from_ui,
+                on_toggle_hud=self.orb.toggle_expand,
                 enabled=cfg.ui.tray_enabled and not headless,
                 logger=self.log,
             )
@@ -181,7 +197,29 @@ class BatuDaemon:
             self.autocorrect.unload()
 
     def _toggle_mute_from_ui(self) -> None:
-        self.state_machine.toggle_mute()
+        st = self.state_machine.toggle_mute()
+        self.orb.set_feedback(output="Muted." if st == AgentState.MUTED else f"Resumed in {st.value}.")
+
+    def _wake_from_ui(self) -> None:
+        self.state_machine.set_muted(False)
+        self.state_machine.wake()
+        self.chimes.play("wake")
+        self.orb.set_feedback(heard="(manual wake)", output="Ready in COMMAND mode.")
+
+    def submit_ui_command(self, text: str) -> None:
+        """Run a typed command from the HUD window off the Tkinter thread."""
+        clean = text.strip()
+        if not clean:
+            return
+
+        def _worker() -> None:
+            if self.state_machine.state == AgentState.SLEEP:
+                self.state_machine.wake()
+            self.orb.set_feedback(heard=clean, output="Running...")
+            out = self.handle_transcript(clean)
+            self.orb.set_feedback(heard=clean, output=out or "Done.")
+
+        threading.Thread(target=_worker, name="batu-ui-cmd", daemon=True).start()
 
     def set_whisper_mode(self, enabled: bool) -> None:
         self.audio.set_whisper_mode(enabled)
@@ -258,6 +296,17 @@ class BatuDaemon:
             self.chimes.play("done" if pasted else "error")
             return f"Dictated: {corrected}"
 
+        if routed.kind == "exit":
+            self.chimes.play("sleep")
+            self.orb.set_feedback(heard=text, output=routed.reply)
+            self.request_stop()
+            return routed.reply
+
+        if routed.kind == "help":
+            self.chimes.play("done")
+            self.orb.set_feedback(heard=text, output=routed.reply)
+            return routed.reply
+
         if routed.kind == "mode":
             if routed.mode_delta == "DICTATION":
                 self.state_machine.enter_dictation()
@@ -298,9 +347,11 @@ class BatuDaemon:
                             self.segmenter.reset()
                             self.state_machine.wake()
                             self.chimes.play("wake")
+                            self.orb.set_feedback(heard="(wake word)", output="Awake in COMMAND mode.")
                         continue
                 utt = self.segmenter.accept_chunk(chunk)
                 if utt is not None:
+                    self.orb.set_feedback(heard="Transcribing speech...", output=None)
                     if self._utt_q.full():
                         try:
                             self._utt_q.get_nowait()
@@ -329,14 +380,19 @@ class BatuDaemon:
                 res = self.stt.transcribe(np.asarray(item, dtype=np.float32), extra_hotwords=self.cfg.hotwords)
                 if res.text:
                     reply = self.handle_transcript(res.text)
+                    self.orb.set_feedback(heard=res.text, output=reply or "Done.")
                     if reply:
                         self.log.info("[STT -> %s] %s", res.text, reply)
+                else:
+                    self.log.info("[STT filtered] reason=%s", res.filtered_reason)
+                    self.orb.set_feedback(heard=f"(ignored: {res.filtered_reason})", output=None)
             except Exception as exc:
                 self.log.warning("STT execution error: %s", exc)
+                self.orb.set_feedback(output=f"STT error: {exc}")
                 self.chimes.play("error")
 
     def run_voice(self) -> None:
-        """Start UI, audio stream, and STT worker without busy polling."""
+        """Start UI, audio stream, and STT worker (keeps HUD usable if mic is blocked by OS privacy)."""
         apply_thermal_process_priority(self.cfg.hardware.below_normal_priority)
         self.bus.start()
         self.orb.start()
@@ -344,26 +400,31 @@ class BatuDaemon:
             self.tray.start()
         threads: tuple[threading.Thread, ...] = ()
         try:
+            mic_ok = False
             try:
                 self.audio.start()
+                mic_ok = True
             except Exception as exc:
                 self.log.error("%s", exc)
-                if sys.stdout is None and platform.system() == "Windows":
-                    try:
-                        import ctypes
-                        ctypes.windll.user32.MessageBoxW(None, str(exc), "Batu Microphone Error", 0x10)
-                    except Exception:
-                        pass
-                raise
-            audio_t = threading.Thread(target=self._audio_loop, name="batu-audio", daemon=True)
-            stt_t = threading.Thread(target=self._stt_worker, name="batu-stt", daemon=True)
-            threads = (audio_t, stt_t)
-            audio_t.start()
-            stt_t.start()
+                self.orb.set_feedback(
+                    heard="Mic unavailable — type a command below or enable Windows Mic Privacy",
+                    output=str(exc),
+                )
+            if mic_ok:
+                audio_t = threading.Thread(target=self._audio_loop, name="batu-audio", daemon=True)
+                stt_t = threading.Thread(target=self._stt_worker, name="batu-stt", daemon=True)
+                threads = (audio_t, stt_t)
+                audio_t.start()
+                stt_t.start()
+                self.chimes.play("wake")
+                self.orb.set_feedback(
+                    heard=f"Mic ready: {self.audio.device_name}",
+                    output=f"Listening in {self.state_machine.state.value} mode.",
+                )
             self.log.info(
-                "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds)",
+                "Batu ready (eco=%s, model=%s, free_ram=%.2f GB, unload=%ds, mic=%s)",
                 self.runtime.eco_mode, self.runtime.stt_model_name,
-                self.runtime.free_ram_gb, self.runtime.stt_auto_unload_s,
+                self.runtime.free_ram_gb, self.runtime.stt_auto_unload_s, mic_ok,
             )
             while not self.stop_event.is_set():
                 self.stop_event.wait(0.5)
@@ -411,6 +472,24 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _acquire_single_instance_mutex() -> Any:
+    """Prevent duplicate start_batu.cmd instances fighting over the microphone on Windows."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        handle = k32.CreateMutexW(None, 0, "Local\\BatuOfflineVoiceAgentMutex")
+        if handle and k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            k32.CloseHandle(handle)
+            return False
+        return handle
+    except Exception:
+        return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     cfg = load_config(args.config)
@@ -428,6 +507,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0
 
+    mutex_handle = None
+    if not args.text and not args.headless:
+        mutex_handle = _acquire_single_instance_mutex()
+        if mutex_handle is False:
+            msg = "Batu is already running. Check the Batu window or System Tray (^ near clock)."
+            log.info(msg)
+            if platform.system() == "Windows":
+                try:
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(None, msg, "Batu Voice Agent", 0x40)
+                except Exception:
+                    pass
+            return 0
+
     daemon = BatuDaemon(cfg, runtime=runtime, headless=bool(args.headless or args.text), logger=log)
 
     def _sig_handler(_signum: int, _frame: Any) -> None:
@@ -439,10 +532,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except Exception:
             pass
 
-    if args.text:
-        daemon.run_text()
-    else:
-        daemon.run_voice()
+    try:
+        if args.text:
+            daemon.run_text()
+        else:
+            daemon.run_voice()
+    finally:
+        if mutex_handle and platform.system() == "Windows":
+            try:
+                import ctypes
+                ctypes.WinDLL("kernel32").CloseHandle(mutex_handle)
+            except Exception:
+                pass
     return 0
 
 

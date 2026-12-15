@@ -35,6 +35,7 @@ def test_chimes_and_static_orb_state_colors() -> None:
 
     orb = StatusOrb(enabled=False)
     orb.set_state(AgentState.DICTATION)
+    orb.set_feedback(heard="test", output="ok")
     assert orb.current_color == ORB_COLORS[AgentState.DICTATION]
 
 
@@ -87,5 +88,10 @@ def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> 
         assert daemon.state_machine.state == AgentState.AWAITING_CONFIRM
         daemon.handle_transcript("confirm")
         assert ran[-1] == ["shutdown", "/s", "/t", "5"]
+
+        assert "Commands:" in daemon.handle_transcript("help")
+        assert "COMMAND mode" in daemon.handle_transcript("hello batu")
+        assert daemon.handle_transcript("exit batu") == "Closing Batu."
+        assert daemon.stop_event.is_set() is True
     finally:
         daemon.shutdown()

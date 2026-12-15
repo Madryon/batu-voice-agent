@@ -103,6 +103,9 @@ _DICTATION_OFF = frozenset(("stop typing", "command mode", "dictation off"))
 _SLEEP_SET = frozenset(("go to sleep", "sleep mode"))
 _WHISPER_ON = frozenset(("whisper mode", "whisper mode on", "enable whisper mode"))
 _WHISPER_OFF = frozenset(("normal mode", "whisper mode off", "disable whisper mode"))
+_EXIT_SET = frozenset(("exit batu", "quit batu", "close batu", "stop listening", "bye batu", "goodbye batu"))
+_HELP_SET = frozenset(("help", "what can you do", "list commands", "show commands"))
+_WAKE_SET = frozenset(("hello batu", "hey batu", "hi batu", "hey jarvis", "wake up"))
 
 
 def _clean_utterance(text: str) -> str:
@@ -166,6 +169,20 @@ class CommandRouter:
             return RouteResult(kind="mode", mode_delta="COMMAND", reply="Command mode active.", raw=raw)
         if low in _SLEEP_SET:
             return RouteResult(kind="mode", mode_delta="SLEEP", reply="Sleeping.", raw=raw)
+        if low in _WAKE_SET:
+            return RouteResult(kind="mode", mode_delta="COMMAND", reply="Listening in COMMAND mode.", raw=raw)
+        if low in _EXIT_SET:
+            return RouteResult(kind="exit", reply="Closing Batu.", raw=raw)
+        if low in _HELP_SET:
+            return RouteResult(
+                kind="help",
+                reply=(
+                    "Commands: open <app> | close <app> | search <q> | open youtube and search <q> | "
+                    "open desktop/downloads | list files | find file <q> | start typing / stop typing | "
+                    "whisper mode | git status | shut down pc (say confirm) | exit batu"
+                ),
+                raw=raw,
+            )
 
         # Preserve full phrase for one-shot typing / raw CLI / learning replacement
         single_override = None
