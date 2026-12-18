@@ -265,3 +265,37 @@ def test_apps_web_sites_pwa_close_settings_vscode_and_explorer_safety() -> None:
     t3 = router.route("type on screen test message")
     assert t3.steps[0].tool == "type_text" and t3.steps[0].args["text"] == "test message"
 
+
+def test_skydive_voice_commands_english_and_hinglish() -> None:
+    router = CommandRouter()
+    assert router.route("show numbers").steps[0].tool == "screen_numbers"
+    assert router.route("numbers dikhao").steps[0].args["show"] is True
+    assert router.route("hide numbers").steps[0].args["show"] is False
+    assert router.route("clear drawings").steps[0].args["show"] is False
+    assert router.route("screen padho").steps[0].tool == "screen_inspect"
+
+    clk_num = router.route("click 2")
+    assert clk_num.steps[0].tool == "screen_click_target" and clk_num.steps[0].args["target"] == "#2"
+
+    clk_btn = router.route("click on the Search button")
+    assert clk_btn.steps[0].tool == "screen_click_target" and clk_btn.steps[0].args["target"] == "Search"
+
+    clk_hi = router.route("Download pe click karo")
+    assert clk_hi.steps[0].tool == "screen_click_target" and clk_hi.steps[0].args["target"] == "Download"
+
+    pt = router.route("point to Subscribe button")
+    assert pt.steps[0].tool == "screen_annotate" and pt.steps[0].args["target"] == "Subscribe"
+
+    dry_clk = router.route("dry run click Buy Now")
+    assert dry_clk.steps[0].tool == "screen_click_target" and dry_clk.steps[0].args["dry_run"] is True
+
+    sav = router.route("save routine morning as open brave and then open youtube")
+    assert sav.steps[0].tool == "routine_save"
+    assert sav.steps[0].args["name"] == "morning"
+    assert "and then" in sav.steps[0].args["commands"]
+
+    rn = router.route("routine morning chalao")
+    assert rn.steps[0].tool == "routine_run" and rn.steps[0].args["name"] == "morning"
+    assert router.route("dry run mode").kind == "dry_run"
+
+
