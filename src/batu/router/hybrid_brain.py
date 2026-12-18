@@ -14,8 +14,10 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from rapidfuzz import fuzz, process
 
 from ..config import APIConfig
+from ..core.redact import redact
 from ..core.registry import ToolRegistry
 from .command_router import CommandRouter, ParsedStep
+from .fast_decider import FastDecider
 
 _NOISY_LEAD_RE = re.compile(
     r"^(?:with|and|then|so|but|wait|actually|hey|hi|ok(?:ay)?|well|search|for|the|my)[,\s]+",
@@ -71,9 +73,11 @@ class HybridBrain:
         self._time = time_fn
         self._ollama_down_until = 0.0
         self._cloud_down_until = 0.0
+        self._openai_idx = 0
         self._gemini_idx = 0
         self._groq_idx = 0
         self._or_idx = 0
+        self._fast_decider = FastDecider()
 
     @staticmethod
     def _default_post(url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float) -> dict[str, Any]:
@@ -128,15 +132,23 @@ class HybridBrain:
                 )
         return None
 
-    def _build_prompt(self, text: str, registry: ToolRegistry, history: Sequence[str]) -> str:
+    def _build_prompt(
+        self,
+        text: str,
+        registry: ToolRegistry,
+        history: Sequence[str],
+        screen_context: str = "",
+    ) -> str:
         specs = registry.list_tools()
         tools_desc = "\n".join(
             f"- {t.name}({', '.join(t.arg_keys)}): {t.description}" for t in specs
         )
         hist = "\n".join(history[-4:]) if history else "(none)"
+        scr = f"\nActive screen context:\n{redact(screen_context)}\n" if screen_context.strip() else ""
         return (
             f"You are Batu, a cross-platform ({platform.system()}) desktop voice agent.\n"
-            f"Available tools:\n{tools_desc}\n\n"
+            f"Available tools:\n{tools_desc}\n"
+            f"{scr}\n"
             f"Recent turns:\n{hist}\n\n"
             f"User request: {text!r}\n\n"
             'Respond STRICTLY with JSON: {"steps": [{"tool": "...", "args": {...}}], "say": "short reply"}.\n'
@@ -193,7 +205,7 @@ class HybridBrain:
             content = str(((resp.get("message") or {}) if isinstance(resp, dict) else {}).get("content", ""))
             return self._parse_json_reply(content)
         except Exception as exc:
-            self._log.debug("Ollama skipped (%s); backing off.", exc)
+            self._log.debug("Ollama skipped (%s); backing off.", redact(str(exc)))
             self._ollama_down_until = now + self._cfg.cloud_backoff_s
             return None
 
@@ -256,6 +268,28 @@ class HybridBrain:
                     self._cloud_down_until = now + self._cfg.cloud_backoff_s
                     return (None, "")
 
+        # 2. OpenAI Supervisor (ChatGPT API key when provided)
+        if self._cfg.openai_keys:
+            for _ in range(len(self._cfg.openai_keys)):
+                key = self._cfg.openai_keys[self._openai_idx % len(self._cfg.openai_keys)]
+                self._openai_idx += 1
+                try:
+                    parsed = self._query_openai_compat(
+                        "https://api.openai.com/v1/chat/completions",
+                        key,
+                        self._cfg.openai_chat_model or "gpt-4o-mini",
+                        prompt,
+                    )
+                    if parsed:
+                        return (parsed, "openai")
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429:
+                        continue
+                    self._log.debug("OpenAI HTTP %s", exc.code)
+                except OSError:
+                    self._cloud_down_until = now + self._cfg.cloud_backoff_s
+                    return (None, "")
+
         # 2. Gemini (key rotation)
         if self._cfg.gemini_keys:
             for _ in range(len(self._cfg.gemini_keys)):
@@ -301,15 +335,19 @@ class HybridBrain:
         registry: ToolRegistry,
         history: Sequence[str] = (),
         offline_override: bool = False,
+        screen_context: str = "",
     ) -> BrainDecision:
-        """Attempt local recovery, then Ollama, then configured cloud providers safely."""
+        """Attempt 0-ms fast screen/STT recovery, then Ollama, then configured Supervisors."""
         local_hit = self.local_recover(text)
         if local_hit is not None:
             return local_hit
+        fast_hit = self._fast_decider.decide_screen(text)
+        if fast_hit is not None and fast_hit.handled and fast_hit.step is not None and registry.get(fast_hit.step.tool) is not None:
+            return BrainDecision(kind="plan", steps=(fast_hit.step,), provider="fast-decider")
         if not self._cfg.hybrid_enabled or offline_override:
             return BrainDecision(kind="none")
 
-        prompt = self._build_prompt(text, registry, history)
+        prompt = self._build_prompt(text, registry, history, screen_context=screen_context)
         ollama_json = self._query_ollama(prompt)
         if ollama_json is not None:
             dec = self._validate_decision(ollama_json, text, "ollama", registry)

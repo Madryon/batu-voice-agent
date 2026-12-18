@@ -7,7 +7,13 @@ import hashlib
 import json
 import struct
 
-from batu.router.realtime_ws import OpenAIRealtimeClient, StreamDelta, StreamGuard, resample_pcm16
+from pathlib import Path
+
+from batu.config import APIConfig, BatuConfig, load_config
+from batu.core import MemoryStore, ToolRegistry
+from batu.router import CommandRouter, FastDecider, HybridBrain, OpenAIRealtimeClient, StreamDelta, StreamGuard, resample_pcm16
+from batu.tools import register_all_tools
+from batu.tools.screen_inspect import ScreenSnapshot, UIElement
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0C85B11B"
 
@@ -130,3 +136,62 @@ def test_openai_realtime_client_loopback_ws_session_and_barge_in() -> None:
     assert "transcript_out" in kinds
     assert "tool_call" in kinds
     assert "interrupted" in kinds
+
+
+def test_fast_decider_and_openai_chat_supervisor_with_screen_context(tmp_path: Path, monkeypatch) -> None:
+    snap = ScreenSnapshot(
+        window_title="Browser",
+        process_name="brave.exe",
+        elements=(
+            UIElement(1, "SearchField", "Search Brave", 10, 10, 200, 30),
+            UIElement(2, "Button", "Pay Now", 10, 50, 100, 30),
+        ),
+    )
+    fd = FastDecider()
+    d_nums = fd.decide_screen("show numbers", snap)
+    assert d_nums is not None and d_nums.step is not None and d_nums.step.tool == "screen_numbers"
+    d_risky = fd.decide_screen("click 2", snap)
+    assert d_risky is not None and d_risky.needs_confirm is True
+
+    # OpenAI key loads cleanly via .env without hardcoding keys in git
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text("", encoding="utf-8")
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-test-openai-key\nOPENAI_REALTIME=1\n", encoding="utf-8")
+    monkeypatch.setenv("BATU_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_REALTIME", raising=False)
+    loaded = load_config(cfg_file)
+    assert loaded.api.openai_keys == ("sk-test-openai-key",)
+    assert loaded.api.realtime_enabled is True
+
+    mem = MemoryStore(":memory:")
+    reg = ToolRegistry(memory=mem)
+    register_all_tools(reg, BatuConfig(), memory=mem)
+    seen_prompts: list[str] = []
+
+    def fake_post(url: str, payload: dict, _headers: dict, _t: float) -> dict:
+        if "11434" in url:
+            raise OSError("no ollama")
+        assert "api.openai.com" in url
+        seen_prompts.append(payload["messages"][0]["content"])
+        return {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "steps": [{"tool": "take_note", "args": {"text": "check brave tab"}}],
+                        "say": "Checking Brave.",
+                    })
+                }
+            }]
+        }
+
+    brain = HybridBrain(
+        APIConfig(hybrid_enabled=True, offline_mode=False, openai_keys=("sk-test-openai-key",)),
+        CommandRouter(),
+        http_post_fn=fake_post,
+    )
+    dec = brain.resolve("help me remember this tab", reg, screen_context=snap.to_compact_text())
+    assert dec.provider == "openai" and dec.steps[0].tool == "take_note"
+    assert "Search Brave" in seen_prompts[0]
+    mem.close()
+

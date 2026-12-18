@@ -86,6 +86,8 @@ class STTConfig:
 class SafetyConfig:
     confirm_timeout_s: float = 15.0
     shutdown_passcode: str = "1828"
+    dry_run_actions: bool = False
+    input_interrupt_yield: bool = True
 
 
 @dataclass(frozen=True)
@@ -108,9 +110,13 @@ class APIConfig:
     offline_mode: bool = False
     local_llm_url: str = "http://127.0.0.1:11434"
     local_llm_model: str = "qwen2.5:3b"
+    openai_keys: tuple[str, ...] = ()
     gemini_keys: tuple[str, ...] = ()
     groq_keys: tuple[str, ...] = ()
     openrouter_keys: tuple[str, ...] = ()
+    realtime_enabled: bool = False
+    realtime_model: str = "gpt-realtime-2.1"
+    openai_chat_model: str = "gpt-4o-mini"
     timeout_s: float = 8.0
     cloud_backoff_s: float = 60.0
 
@@ -304,6 +310,8 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     safety = SafetyConfig(
         confirm_timeout_s=float(sf_raw.get("confirm_timeout_s", 15.0)),
         shutdown_passcode=str(sf_raw.get("shutdown_passcode", "1828")).strip(),
+        dry_run_actions=bool(sf_raw.get("dry_run_actions", False)),
+        input_interrupt_yield=bool(sf_raw.get("input_interrupt_yield", True)),
     )
 
     ui_raw = _section(raw, "ui")
@@ -323,14 +331,19 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
 
     api_raw = _section(raw, "hybrid_brain")
     offline_env = env_map.get("OFFLINE_MODE", "").lower() in ("1", "true", "yes")
+    realtime_env = env_map.get("OPENAI_REALTIME", "").lower() in ("1", "true", "yes")
     api_cfg = APIConfig(
         hybrid_enabled=bool(api_raw.get("enabled", True)),
         offline_mode=offline_env or bool(api_raw.get("offline_mode", False)),
         local_llm_url=str(env_map.get("LOCAL_LLM_URL") or api_raw.get("local_llm_url", "http://127.0.0.1:11434")).rstrip("/"),
         local_llm_model=str(env_map.get("LOCAL_LLM_MODEL") or api_raw.get("local_llm_model", "qwen2.5:3b")),
+        openai_keys=_split_keys(env_map.get("OPENAI_API_KEYS", ""), env_map.get("OPENAI_API_KEY", "")),
         gemini_keys=_split_keys(env_map.get("GEMINI_API_KEYS", ""), env_map.get("GEMINI_API_KEY", "")),
         groq_keys=_split_keys(env_map.get("GROQ_API_KEYS", ""), env_map.get("GROQ_API_KEY", "")),
         openrouter_keys=_split_keys(env_map.get("OPENROUTER_API_KEYS", ""), env_map.get("OPENROUTER_API_KEY", "")),
+        realtime_enabled=realtime_env or bool(api_raw.get("realtime_enabled", False)),
+        realtime_model=str(env_map.get("OPENAI_REALTIME_MODEL") or api_raw.get("realtime_model", "gpt-realtime-2.1")),
+        openai_chat_model=str(api_raw.get("openai_chat_model", "gpt-4o-mini")),
         timeout_s=float(api_raw.get("timeout_s", 8.0)),
         cloud_backoff_s=float(api_raw.get("cloud_backoff_s", 60.0)),
     )
