@@ -158,8 +158,9 @@ def normalize_security_text(text: str, *, fold_homoglyphs: bool = False) -> str:
     if fold_homoglyphs:
         cleaned = cleaned.translate(_LOOKALIKES)
     decomposed = unicodedata.normalize("NFKD", cleaned)
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return " ".join(stripped.split())
+    # Strip Latin/Greek/Cyrillic combining diacritics (U+0300..U+036F) while preserving Indic vowel signs
+    stripped = "".join(ch for ch in decomposed if not (0x0300 <= ord(ch) <= 0x036F))
+    return " ".join(unicodedata.normalize("NFKC", stripped).split())
 
 
 def security_readings(text: str) -> tuple[str, ...]:
