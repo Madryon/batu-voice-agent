@@ -1,5 +1,6 @@
 """Core runtime primitives: EventBus, 3-state machine, SQLite memory, and safety tool registry."""
 from .event_bus import Event, EventBus
+from .mcp_server import MCPBridgeServer
 from .memory import ActionLogEntry, MemoryStore
 from .peer_bridge import PeerBridgeServer, PeerClient
 from .redact import MARK, normalize_security_text, redact
@@ -15,6 +16,7 @@ __all__ = [
     "EventBus",
     "KillSwitch",
     "MARK",
+    "MCPBridgeServer",
     "MemoryStore",
     "PeerBridgeServer",
     "PeerClient",
