@@ -76,3 +76,14 @@ python scripts/benchmark.py --cycles 5 --assert-budget
 ```
 
 To stress test on an 8 GB Windows laptop, open VS Code and play a 1080p YouTube video, check tray **Pause During Media** or launch `start_batu.cmd`, then verify `scripts/benchmark.py` stays well below `550 MB` active RSS (`<80 MB` idle) and `RTF < 0.30`.
+
+## Skydive / Freefall Upgrade Features
+
+Adapted from audited MIT-licensed open-source Skydive implementations (`walidboulanouar/freefall` & `saadkamal/opensky`):
+
+- **Double-Esc Kill Switch & User Input Yield (`src/batu/audio/interrupt.py`, `src/batu/core/safety_gate.py`):** Pressing `Esc` twice within `1.0 s` or saying `"stop"` / `"ruko"` cancels active TTS and multi-step chains immediately; physical mouse/keyboard movement pauses automated clicks.
+- **Safety Gate & Secret Redaction (`src/batu/core/redact.py`, `src/batu/core/safety_gate.py`):** Scrubs API keys/JWTs/Bearer tokens from logs and HUD output, folds invisible marks/Cyrillic homoglyphs, blocks pipe-to-shell commands (`curl | bash`, `-EncodedCommand`), and gates irreversible buttons (`Buy`, `Pay`, `Delete`, `भुगतान`, password fields).
+- **Numbered UI Control & Dry-Run Preview (`src/batu/tools/screen_inspect.py`):** Say `"show numbers"` / `"numbers dikhao"`, `"click 2"`, `"point to Search"`, or `"dry run click Buy Now"`. Password fields are redacted and never read or exposed.
+- **Validated Voice Routines (`src/batu/core/routines.py`):** Say `"save routine morning as open brave and then open youtube"` and `"run routine morning"` (validated against secrets and stored in SQLite).
+- **Zero-Dependency OpenAI Realtime & Chat-Supervisor (`src/batu/router/realtime_ws.py`, `src/batu/router/fast_decider.py`):** Pure stdlib RFC-6455 WebSocket support for `gpt-realtime-2.1` + `StreamGuard` chunk deduplication when `OPENAI_API_KEY` is configured, while remaining 100% offline/zero-key by default.
+- **Lightweight Stdio MCP Server (`python -m batu.mcp_server`):** Exposes safe screen inspection & non-destructive commands to local AI IDEs with `redact()` and MCP non-escalation enforcement.
