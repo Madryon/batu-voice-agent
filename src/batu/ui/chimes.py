@@ -92,11 +92,22 @@ class SpeechSpeaker:
         self._lock = threading.Lock()
         self._speaking_now = False
         self._speaking_until = 0.0
+        self._purge_requested = False
+        self.interrupted_count = 0
 
     @property
     def is_speaking(self) -> bool:
         with self._lock:
             return self._speaking_now or time.monotonic() < self._speaking_until
+
+    def interrupt(self) -> None:
+        """Immediately halt queued/active speech for Skydive-style voice barge-in."""
+        self._drain_queue()
+        with self._lock:
+            self._purge_requested = True
+            self._speaking_now = False
+            self._speaking_until = 0.0
+            self.interrupted_count += 1
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
@@ -180,6 +191,12 @@ class SpeechSpeaker:
                     self._speaking_now = True
                 try:
                     if voice is not None:
+                        with self._lock:
+                            purge = self._purge_requested
+                            self._purge_requested = False
+                        if purge:
+                            voice.Speak("", 2)
+                            continue
                         voice.Speak(str(item), 0)
                     elif mac_say is not None:
                         subprocess.run([*mac_say, str(item)], check=False, shell=False, timeout=10)

@@ -133,3 +133,25 @@ def test_daemon_end_to_end_text_dictation_confirm_and_unload(tmp_path: Path) -> 
         assert daemon.stop_event.is_set() is True
     finally:
         daemon.shutdown()
+
+
+def test_ui_skydive_overlay_live_partial_redaction_and_tts_interrupt() -> None:
+    from batu.tools.screen_inspect import UIElement
+    from batu.ui import SpeechSpeaker
+
+    orb = StatusOrb(enabled=False)
+    orb.show_live_partial("open youtube with key sk-proj-secret12345678")
+    assert "sk-proj-secret12345678" not in orb.last_heard
+    assert "[redacted]" in orb.last_heard
+
+    orb.show_overlay("numbers", [UIElement(1, "Button", "Search", 10, 20, 40, 20)])
+    assert "#1:Search" in orb.last_output
+    orb.show_overlay("highlight", UIElement(2, "Button", "Go", 100, 100, 20, 20))
+    assert "#2 Go (110,110)" in orb.last_output
+    orb.show_overlay("clear")
+    assert "cleared" in orb.last_output.lower()
+
+    spk = SpeechSpeaker(enabled=True)
+    spk.interrupt()
+    assert spk.is_speaking is False and spk.interrupted_count == 1
+
