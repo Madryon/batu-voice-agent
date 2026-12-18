@@ -39,6 +39,13 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     # Learning loop
     (re.compile(r"^replace\s+['\"]?(?P<wrong>.+?)['\"]?\s+with\s+['\"]?(?P<right>.+?)['\"]?$", re.I),
      "learn_correction", {}),
+    # Saved Skydive/Freefall voice routines
+    (re.compile(r"^(?:save|create|add)\s+routine\s+(?P<name>.+?)\s+(?:as|to|means)\s+(?P<commands>.+)$", re.I),
+     "routine_save", {}),
+    (re.compile(r"^(?:run|start|replay|execute)\s+routine\s+(?P<name>.+)$|^routine\s+(?P<hi_name>.+?)\s+chalao$", re.I),
+     "routine_run", {}),
+    (re.compile(r"^delete\s+routine\s+(?P<name>.+)$", re.I),
+     "routine_delete", {}),
     # Power controls (destructive shutdown checked BEFORE close <app>!)
     (re.compile(
         r"^(?:shut\s*down|shutdown|turn\s+off|power\s+off|close)(?:\s+(?:the|my))?\s+(?:pc|computer|laptop|system)$"
@@ -53,6 +60,18 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
      "system_power", {"action": "sleep"}),
     (re.compile(r"^lock(?:\s+(?:the\s+)?screen|\s+pc)?$", re.I),
      "system_power", {"action": "lock"}),
+    # Skydive UI element targeting, number click, dry-run preview & pointing
+    (re.compile(r"^(?:dry\s+run|preview)\s+click(?:\s+on)?\s+(?P<target>.+)$", re.I),
+     "screen_click_target", {"dry_run": True}),
+    (re.compile(r"^(?:click|tap|press)\s+(?:number\s+|num\s+|#)?(?P<target>\d+)$", re.I),
+     "screen_click_target", {}),
+    (re.compile(r"^(?:point\s+to|highlight|show\s+where(?:\s+is)?)\s+(?P<target>.+?)(?:\s+button)?$", re.I),
+     "screen_annotate", {}),
+    (re.compile(
+        r"^(?:click(?:\s+on)?(?:\s+the)?|tap(?:\s+on)?)\s+(?P<target>.+?)(?:\s+button|\s+link)?$"
+        r"|^(?P<hi_target>.+?)\s+(?:pe|par)\s+click\s+karo$",
+        re.I,
+    ), "screen_click_target", {}),
     # Notes, peers, and app close variants
     (re.compile(r"^(?:take|add|save|write)\s+(?:a\s+)?note(?:\s+that)?\s+(?P<text>.+)$", re.I),
      "take_note", {}),
@@ -160,6 +179,20 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "close it": ("close_app", {"name": "it"}),
     "close that": ("close_app", {"name": "it"}),
     "close that app": ("close_app", {"name": "it"}),
+    "show numbers": ("screen_numbers", {"show": True}),
+    "numbers dikhao": ("screen_numbers", {"show": True}),
+    "label controls": ("screen_numbers", {"show": True}),
+    "hide numbers": ("screen_numbers", {"show": False}),
+    "clear numbers": ("screen_numbers", {"show": False}),
+    "clear drawings": ("screen_numbers", {"show": False}),
+    "clear annotations": ("screen_numbers", {"show": False}),
+    "numbers hatao": ("screen_numbers", {"show": False}),
+    "inspect screen": ("screen_inspect", {}),
+    "what is on screen": ("screen_inspect", {}),
+    "read screen": ("screen_inspect", {}),
+    "screen padho": ("screen_inspect", {}),
+    "list routines": ("routine_list", {}),
+    "show routines": ("routine_list", {}),
 }
 
 _CONFIRM_SET = frozenset(("confirm", "yes confirm", "confirm please", "yes", "yes please", "yeah"))
@@ -177,6 +210,8 @@ _WHISPER_ON = frozenset(("whisper mode", "whisper mode on", "enable whisper mode
 _WHISPER_OFF = frozenset(("normal mode", "whisper mode off", "disable whisper mode"))
 _VOICE_ON = frozenset(("voice feedback on", "voice on", "enable voice", "speak on"))
 _VOICE_OFF = frozenset(("voice feedback off", "voice off", "disable voice", "speak off", "be quiet"))
+_DRY_RUN_ON = frozenset(("dry run mode", "dry run on", "enable dry run", "preview mode on"))
+_DRY_RUN_OFF = frozenset(("dry run off", "disable dry run", "live click mode"))
 _PING_SET = frozenset(("are you listening", "listening", "you listening"))
 _EXIT_SET = frozenset(("exit batu", "quit batu", "close batu", "stop listening", "bye batu", "goodbye batu"))
 _HELP_SET = frozenset(("help", "what can you do", "list commands", "show commands"))
@@ -230,7 +265,11 @@ class CommandRouter:
                 merged = dict(base_args)
                 for k, v in m.groupdict().items():
                     if v is not None:
-                        merged[k] = v.strip()
+                        dest_k = "name" if k == "hi_name" else ("target" if k == "hi_target" else k)
+                        val = v.strip()
+                        if dest_k == "target" and tool == "screen_click_target" and val.isdigit():
+                            val = f"#{val}"
+                        merged[dest_k] = val
                 return ParsedStep(tool=tool, args=merged, raw=raw)
 
         best = process.extractOne(low, self._exact_keys, scorer=fuzz.ratio, score_cutoff=self._fuzzy_threshold)
@@ -259,6 +298,10 @@ class CommandRouter:
             return RouteResult(kind="voice_feedback", whisper_delta=True, reply="Voice feedback ON.", raw=raw)
         if low in _VOICE_OFF:
             return RouteResult(kind="voice_feedback", whisper_delta=False, reply="Voice feedback OFF.", raw=raw)
+        if low in _DRY_RUN_ON:
+            return RouteResult(kind="dry_run", whisper_delta=True, reply="Dry-run click preview ON.", raw=raw)
+        if low in _DRY_RUN_OFF:
+            return RouteResult(kind="dry_run", whisper_delta=False, reply="Dry-run click preview OFF (live).", raw=raw)
         if low in _PING_SET:
             return RouteResult(kind="ping", reply="Yes, I am listening.", raw=raw)
         if low in _DICTATION_ON:
@@ -282,9 +325,9 @@ class CommandRouter:
                 raw=raw,
             )
 
-        # Preserve full phrase for one-shot typing / raw CLI / learning replacement
+        # Preserve full phrase for one-shot typing / raw CLI / learning / routine saving
         single_override = None
-        for head in ("type ", "run command ", "replace "):
+        for head in ("type ", "run command ", "replace ", "save routine ", "create routine "):
             if low.startswith(head):
                 single_override = self.parse_single(cleaned)
                 break

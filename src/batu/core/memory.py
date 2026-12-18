@@ -69,6 +69,11 @@ class MemoryStore:
                     ok INTEGER NOT NULL,
                     message TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS routines (
+                    name TEXT PRIMARY KEY,
+                    steps_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
             try:
@@ -154,6 +159,52 @@ class MemoryStore:
         with self._lock:
             rows = self._conn.execute("SELECT alias, target FROM aliases").fetchall()
             return {str(r["alias"]): str(r["target"]) for r in rows}
+
+    # -- Saved voice routines --
+    def save_routine(self, name: str, steps: Sequence[str]) -> None:
+        key = " ".join(name.strip().lower().split())
+        clean_steps = [str(s).strip() for s in steps if str(s).strip()]
+        if not key or not clean_steps:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO routines(name, steps_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET steps_json=excluded.steps_json, updated_at=excluded.updated_at",
+                (key, json.dumps(clean_steps, ensure_ascii=False), time.time()),
+            )
+            self._conn.commit()
+
+    def get_routine(self, name: str) -> Optional[list[str]]:
+        key = " ".join(name.strip().lower().split())
+        with self._lock:
+            row = self._conn.execute("SELECT steps_json FROM routines WHERE name = ?", (key,)).fetchone()
+            if row is None:
+                return None
+            try:
+                loaded = json.loads(str(row["steps_json"]))
+                return [str(x) for x in loaded] if isinstance(loaded, list) else None
+            except json.JSONDecodeError:
+                return None
+
+    def list_routines(self) -> dict[str, list[str]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT name, steps_json FROM routines ORDER BY name").fetchall()
+            out: dict[str, list[str]] = {}
+            for r in rows:
+                try:
+                    loaded = json.loads(str(r["steps_json"]))
+                    if isinstance(loaded, list):
+                        out[str(r["name"])] = [str(x) for x in loaded]
+                except json.JSONDecodeError:
+                    continue
+            return out
+
+    def delete_routine(self, name: str) -> bool:
+        key = " ".join(name.strip().lower().split())
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM routines WHERE name = ?", (key,))
+            self._conn.commit()
+            return int(cur.rowcount or 0) > 0
 
     # -- Portable quick notes (travels in SQLite on flash drive) --
     def add_note(self, text: str) -> int:

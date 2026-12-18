@@ -9,6 +9,7 @@ import queue
 import threading
 from typing import Any, Callable, Mapping, Optional
 
+from ..core.redact import redact
 from ..core.state_machine import AgentState
 
 ORB_COLORS: Mapping[AgentState, str] = {
@@ -62,9 +63,39 @@ class StatusOrb:
             self._q.put(("state", state))
 
     def set_feedback(self, heard: Optional[str] = None, output: Optional[str] = None) -> None:
-        """Update Heard / Output lines on the HUD without blocking audio or STT threads."""
+        """Update Heard / Output lines on the HUD (redacting any secrets) without blocking threads."""
+        safe_heard = redact(heard) if heard is not None else None
+        safe_output = redact(output) if output is not None else None
+        self.last_heard = safe_heard if safe_heard is not None else getattr(self, "last_heard", "")
+        self.last_output = safe_output if safe_output is not None else getattr(self, "last_output", "")
         if self._enabled and self._thread is not None:
-            self._q.put(("feedback", (heard, output)))
+            self._q.put(("feedback", (safe_heard, safe_output)))
+
+    def show_live_partial(self, text: str) -> None:
+        """Stream partial Skydive/Early STT text into the translucent HUD."""
+        clean = redact((text or "").strip())
+        if clean:
+            self.last_partial = clean
+            self.set_feedback(heard=f"[live] {clean}")
+
+    def show_overlay(self, kind: str, payload: Any = None) -> None:
+        """Update Skydive numbered-badge summary, highlight, or dry-run card state cleanly."""
+        self.last_overlay = (kind, payload)
+        if kind == "clear":
+            self.set_feedback(output="Overlay cleared.")
+            return
+        if kind == "numbers" and payload is not None:
+            items = list(payload)
+            summary = " | ".join(f"#{el.index}:{el.safe_name[:18]}" for el in items[:5])
+            self.set_feedback(output=f"Controls: {summary}" if summary else "No numbered controls.")
+            return
+        if kind == "highlight" and payload is not None:
+            cx, cy = payload.center
+            self.set_feedback(output=f"Pointing -> #{payload.index} {payload.safe_name} ({cx},{cy})")
+            return
+        if kind == "preview" and payload is not None:
+            self.set_feedback(output=str(payload))
+            return
 
     def toggle_expand(self) -> None:
         if self._enabled and self._thread is not None:
@@ -375,6 +406,8 @@ class TrayController:
         on_toggle_hud: Optional[Callable[[], None]] = None,
         is_voice_feedback: Optional[Callable[[], bool]] = None,
         on_toggle_voice_feedback: Optional[Callable[[], None]] = None,
+        is_dry_run: Optional[Callable[[], bool]] = None,
+        on_toggle_dry_run: Optional[Callable[[], None]] = None,
         enabled: bool = True,
         logger: Optional[logging.Logger] = None,
     ) -> None:
@@ -389,6 +422,8 @@ class TrayController:
         self._on_toggle_hud = on_toggle_hud
         self._is_voice_feedback = is_voice_feedback
         self._on_toggle_voice_feedback = on_toggle_voice_feedback
+        self._is_dry_run = is_dry_run
+        self._on_toggle_dry_run = on_toggle_dry_run
         self._enabled = bool(enabled)
         self._log = logger or logging.getLogger(__name__)
         self._icon: Any = None
@@ -450,6 +485,15 @@ class TrayController:
                         "Pause During Media",
                         lambda _icon, _item: self._on_toggle_media_pause(),
                         checked=lambda _item: self._is_media_pause(),
+                    ),
+                    *(
+                        [pystray.MenuItem(
+                            "Dry-Run Click Preview",
+                            lambda _icon, _item: self._on_toggle_dry_run(),
+                            checked=lambda _item: bool(self._is_dry_run()),
+                        )]
+                        if self._on_toggle_dry_run is not None and self._is_dry_run is not None
+                        else []
                     ),
                     pystray.MenuItem("Exit", lambda _icon, _item: self._on_exit()),
                 ])

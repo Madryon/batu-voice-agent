@@ -10,6 +10,9 @@ hybrid_brain:
   offline_mode: false
   local_llm_url: "http://127.0.0.1:11434"
   local_llm_model: "qwen2.5:3b"
+  realtime_enabled: false
+  realtime_model: "gpt-realtime-2.1"
+  openai_chat_model: "gpt-4o-mini"
   timeout_s: 8.0
   cloud_backoff_s: 60.0
 
@@ -72,6 +75,8 @@ stt:
 safety:
   confirm_timeout_s: 15.0        # Tier-3 DESTRUCTIVE confirmation window (say passcode / confirm)
   shutdown_passcode: "1828"      # Spoken passcode required for shutdown / restart
+  dry_run_actions: false         # Preview UI clicks instead of clicking (Freefall dry-run)
+  input_interrupt_yield: true    # Pause automation when real mouse/keyboard input arrives
 
 ui:
   orb_enabled: true

@@ -5,3 +5,10 @@ NOTICE: This project was created by Ankit (@Madryon).
 If you wish to access, modify, redistribute, or build upon this repository,
 please obtain explicit permission from Ankit before proceeding and preserve
 all authorship notices.
+
+Third-Party MIT Attributions (Audited Open-Source Skydive Ecosystem):
+- Safety gate, credential redaction, kill-switch, listen-only input monitor,
+  early-pause detection, StreamGuard, validated routines, and Realtime/MCP
+  design patterns include adaptations from:
+  * walidboulanouar/freefall (MIT License, https://github.com/walidboulanouar/freefall)
+  * saadkamal/opensky (MIT License, https://github.com/saadkamal/opensky)

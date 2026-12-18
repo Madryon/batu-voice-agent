@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..core.memory import MemoryStore
+from ..core.redact import redact
 from ..core.registry import RiskTier, ToolRegistry, ToolResult
+from ..core.safety_gate import SafetyGate
 from .filesystem import FilesystemNavigator
 
 
@@ -185,15 +187,18 @@ class SystemCLIToolkit:
         return ToolResult(False, f"Unsupported dev CLI shortcut '{act}'.")
 
     def raw_cli(self, cmd: str) -> ToolResult:
-        """Execute user-confirmed command directly with shlex tokenization (NEVER shell=True)."""
+        """Validate with Freefall SafetyGate then execute tokenized command (NEVER shell=True)."""
         raw = cmd.strip()
         if not raw:
             return ToolResult(False, "Empty CLI command.")
+        verdict = SafetyGate().check_shell_command(raw)
+        if verdict.denied:
+            return ToolResult(False, verdict.reason)
         argv = shlex.split(raw, posix=(os.name != "nt"))
         if not argv:
             return ToolResult(False, "Empty CLI command.")
         proc = self._run(argv, cwd=str(self._nav.current_dir), capture_output=True, text=True, timeout=30, shell=False)
-        out = ((proc.stdout or "") + (proc.stderr or "")).strip()[:800]
+        out = redact(((proc.stdout or "") + (proc.stderr or "")).strip()[:800])
         return ToolResult(proc.returncode == 0, out or f"Executed '{argv[0]}' (exit {proc.returncode}).")
 
 

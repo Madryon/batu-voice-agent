@@ -23,14 +23,31 @@ from rapidfuzz import fuzz
 
 from .audio import (
     AudioCaptureStream,
+    EarlyPauseDetector,
     MediaPlaybackGuard,
     SileroOnnxVAD,
     SpeechSegmenter,
+    UserInputMonitor,
     WakeWordDetector,
+    clean_transcript,
+    is_barge_stop,
 )
 from .config import BatuConfig, RuntimeProfile, load_config, resolve_runtime_profile
-from .core import AgentState, EventBus, MemoryStore, PeerBridgeServer, PeerClient, RiskTier, StateMachine, ToolRegistry, ToolResult
-from .router import CommandRouter, HybridBrain
+from .core import (
+    AgentState,
+    EventBus,
+    KillSwitch,
+    MemoryStore,
+    PeerBridgeServer,
+    PeerClient,
+    RiskTier,
+    SafetyGate,
+    StateMachine,
+    ToolRegistry,
+    ToolResult,
+    redact,
+)
+from .router import CommandRouter, FastDecider, HybridBrain
 from .stt import AutocorrectPipeline, WhisperInt8Engine
 from .tools import ClipboardTyper, ToolSuite, register_all_tools
 from .ui import ChimePlayer, SpeechSpeaker, StatusOrb, TrayController
@@ -206,14 +223,25 @@ class BatuDaemon:
         tray: Optional[TrayController] = None,
         offline: bool = False,
         serve_peer: bool = False,
+        dry_run: Optional[bool] = None,
+        input_monitor: Optional[UserInputMonitor] = None,
     ) -> None:
         self.cfg = cfg
         self.offline_override = bool(offline)
+        self._headless = bool(headless)
+        self.dry_run = bool(cfg.safety.dry_run_actions if dry_run is None else dry_run)
         self.runtime = runtime or resolve_runtime_profile(cfg)
         self.log = logger or logging.getLogger("batu.daemon")
         self.stop_event = threading.Event()
         self.bus = bus or EventBus(logger=self.log)
         self.memory = memory or MemoryStore(cfg.paths.db_path)
+        self.killswitch = KillSwitch(window_s=1.0)
+        self.safety_gate = SafetyGate()
+        self.early_pause = EarlyPauseDetector(sample_rate=cfg.audio.sample_rate)
+        self.input_monitor = input_monitor or UserInputMonitor(
+            killswitch=self.killswitch,
+            on_kill=self._on_killswitch,
+        )
         self.chimes = chimes or ChimePlayer(enabled=cfg.ui.chimes_enabled and not headless)
         self.speaker = speaker or SpeechSpeaker(enabled=cfg.ui.voice_feedback and not headless, logger=self.log)
 
@@ -265,7 +293,10 @@ class BatuDaemon:
             memory=self.memory,
             autocorrect=self.autocorrect,
             typer=self.typer,
+            on_overlay=self._handle_overlay,
+            dry_run_getter=lambda: self.dry_run,
         )
+        self.fast_decider = FastDecider(inspector=self.tools.inspector, safety_gate=self.safety_gate)
         self.peer_client = PeerClient(cfg.peer.peers, token=cfg.peer.token)
         self.registry.register(
             "send_peer",
@@ -323,6 +354,8 @@ class BatuDaemon:
                 on_toggle_hud=self.orb.toggle_expand,
                 is_voice_feedback=lambda: self.speaker.enabled,
                 on_toggle_voice_feedback=self._toggle_voice_feedback_from_ui,
+                is_dry_run=lambda: self.dry_run,
+                on_toggle_dry_run=self._toggle_dry_run,
                 enabled=cfg.ui.tray_enabled and not headless,
                 logger=self.log,
             )
@@ -387,6 +420,22 @@ class BatuDaemon:
         if self.tray is not None:
             self.tray.refresh()
 
+    def _toggle_dry_run(self) -> None:
+        self.dry_run = not self.dry_run
+        self.orb.set_feedback(output="Dry-Run Click Preview ON." if self.dry_run else "Live Click Mode ON.")
+        if self.tray is not None:
+            self.tray.refresh()
+
+    def _handle_overlay(self, kind: str, payload: Any) -> None:
+        self.orb.show_overlay(kind, payload)
+
+    def _on_killswitch(self) -> None:
+        self.speaker.interrupt()
+        self.registry.cancel_pending(self.state_machine)
+        self.chimes.play("sleep")
+        self.bus.publish("safety.killswitch", {"reason": self.killswitch.reason or "Esc x2"})
+        self.orb.set_feedback(output="Kill switch (Esc x2) — paused.")
+
     def request_stop(self) -> None:
         self.stop_event.set()
         try:
@@ -396,9 +445,11 @@ class BatuDaemon:
 
     def handle_transcript(self, raw_text: str) -> str:
         """Process one transcribed or typed phrase across SLEEP / COMMAND / DICTATION / AWAITING_CONFIRM."""
-        text = raw_text.strip()
+        text = clean_transcript(raw_text.strip()) if raw_text else ""
         if not text:
             return ""
+        if self.killswitch.stopped:
+            self.killswitch.reset()
         state = self.state_machine.state
         if state == AgentState.MUTED:
             return ""
@@ -459,6 +510,12 @@ class BatuDaemon:
                 # Unrelated utterance aborts confirmation safely and falls through as new command
                 self.registry.cancel_pending(self.state_machine)
 
+        if state != AgentState.DICTATION and is_barge_stop(text):
+            self.speaker.interrupt()
+            self.registry.cancel_pending(self.state_machine)
+            self.chimes.play("sleep")
+            return "Stopped."
+
         routed = self.router.route(text)
         if self.state_machine.state == AgentState.DICTATION:
             if routed.kind == "mode" and routed.mode_delta in ("COMMAND", "SLEEP"):
@@ -491,6 +548,13 @@ class BatuDaemon:
         if routed.kind == "help":
             self.chimes.play("done")
             self.orb.set_feedback(heard=text, output=routed.reply)
+            return routed.reply
+
+        if routed.kind == "dry_run" and routed.whisper_delta is not None:
+            self.dry_run = bool(routed.whisper_delta)
+            if self.tray is not None:
+                self.tray.refresh()
+            self.chimes.play("done")
             return routed.reply
 
         if routed.kind == "mode":
@@ -527,11 +591,15 @@ class BatuDaemon:
             return routed.reply
 
         if routed.kind != "steps":
+            screen_ctx = ""
+            if self.cfg.api.hybrid_enabled and not self.offline_override and self.tools.inspector.last_snapshot is not None:
+                screen_ctx = self.tools.inspector.last_snapshot.to_compact_text(max_items=12)
             dec = self.brain.resolve(
                 text,
                 self.registry,
                 history=self._history,
                 offline_override=self.offline_override,
+                screen_context=screen_ctx,
             )
             if dec.kind == "answer" and dec.say:
                 self.chimes.play("done")
@@ -550,10 +618,34 @@ class BatuDaemon:
             planned_say = ""
 
         messages: list[str] = []
-        speak_tools = frozenset(("sys_info", "tell_time", "list_notes", "take_note", "read_clipboard", "take_screenshot"))
+        speak_tools = frozenset((
+            "sys_info", "tell_time", "list_notes", "take_note", "read_clipboard",
+            "take_screenshot", "screen_inspect", "routine_list",
+        ))
         for step in routed_steps:
+            if self.killswitch.stopped or self.stop_event.is_set():
+                messages.append("Stopped by kill switch.")
+                break
+            if (
+                step.tool == "screen_click_target"
+                and self.cfg.safety.input_interrupt_yield
+                and self.input_monitor.user_recently_active(0.4)
+            ):
+                messages.append("Paused: user mouse/keyboard active.")
+                break
+
             res = self.registry.execute_or_gate(step.tool, step.args, self.state_machine)
             self.chimes.play("done" if res.ok else "error")
+
+            if (
+                res.mode_delta == AgentState.AWAITING_CONFIRM
+                and self.state_machine.state != AgentState.AWAITING_CONFIRM
+                and isinstance(res.data, dict)
+                and res.data.get("needs_confirm")
+            ):
+                conf_args = dict(res.data.get("confirm_args") or step.args)
+                self.state_machine.request_confirmation(step.tool, conf_args, res.message)
+
             if self.state_machine.state == AgentState.AWAITING_CONFIRM:
                 if step.tool == "system_power" and self.cfg.safety.shutdown_passcode.strip():
                     act = str(step.args.get("action", "shutdown"))
@@ -564,15 +656,20 @@ class BatuDaemon:
                     self.speaker.say(res.message)
                     messages.append(res.message)
                 break
+
+            if step.tool == "routine_run" and res.ok and isinstance(res.data, dict) and res.data.get("commands"):
+                sub_msgs = [self.handle_transcript(cmd) for cmd in res.data["commands"]]
+                messages.extend(m for m in sub_msgs if m)
+                continue
             if step.tool == "cancel_shutdown" and res.ok:
                 self.speaker.say("Shutdown cancelled")
             elif step.tool in speak_tools and res.ok:
                 self.speaker.say(res.message)
             messages.append(res.message)
-        combined = " | ".join(messages)
+        combined = redact(" | ".join(messages))
         if planned_say and all("failed" not in m.lower() for m in messages):
             self.speaker.say(planned_say)
-        self._history.extend((f"User: {text}", f"Batu: {combined}"))
+        self._history.extend((f"User: {redact(text)}", f"Batu: {combined}"))
         self._history = self._history[-8:]
         return combined
 
@@ -596,6 +693,7 @@ class BatuDaemon:
                         continue
                 utt = self.segmenter.accept_chunk(chunk)
                 if utt is not None:
+                    self.early_pause.reset()
                     self.orb.set_feedback(heard="Transcribing speech...", output=None)
                     if self._utt_q.full():
                         try:
@@ -603,6 +701,8 @@ class BatuDaemon:
                         except queue.Empty:
                             pass
                     self._utt_q.put(utt)
+                elif state == AgentState.COMMAND:
+                    self.early_pause.accept_chunk(chunk, chunk.size)
         except Exception:
             self.log.exception("Audio loop failed")
         finally:
@@ -632,19 +732,22 @@ class BatuDaemon:
                     )
                     self.orb.set_feedback(heard=res.text, output=shown_out)
                     if reply:
-                        self.log.info("[STT -> %s] %s", res.text, reply)
+                        self.log.info("[STT -> %s] %s", redact(res.text), redact(reply))
                 else:
                     self.log.info("[STT filtered] reason=%s", res.filtered_reason)
                     self.orb.set_feedback(heard=f"(ignored: {res.filtered_reason})", output=None)
             except Exception as exc:
-                self.log.warning("STT execution error: %s", exc)
-                self.orb.set_feedback(output=f"STT error: {exc}")
+                msg = redact(str(exc))
+                self.log.warning("STT execution error: %s", msg)
+                self.orb.set_feedback(output=f"STT error: {msg}")
                 self.chimes.play("error")
 
     def run_voice(self) -> None:
-        """Start UI, optional PeerBridge, audio stream, and STT worker."""
+        """Start UI, optional PeerBridge, input monitor, audio stream, and STT worker."""
         apply_thermal_process_priority(self.cfg.hardware.below_normal_priority)
         self.bus.start()
+        if not self._headless and self.cfg.safety.input_interrupt_yield:
+            self.input_monitor.start()
         if self.peer_server is not None:
             try:
                 p_port = self.peer_server.start()
@@ -717,6 +820,7 @@ class BatuDaemon:
 
     def shutdown(self, threads: Sequence[threading.Thread] = ()) -> None:
         self.request_stop()
+        self.input_monitor.stop()
         for t in threads:
             t.join(timeout=2.0)
         self.audio.stop()
@@ -739,6 +843,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--headless", action="store_true", help="Disable tray/orb/chimes UI")
     parser.add_argument("--offline", action="store_true", help="Disable cloud LLM fallback (offline STT + local rules/Ollama only)")
     parser.add_argument("--serve-peer", action="store_true", help="Expose token-authenticated PeerBridge HTTP server")
+    parser.add_argument("--dry-run-actions", action="store_true", help="Preview UI clicks instead of clicking live")
+    parser.add_argument("--realtime", action="store_true", help="Enable OpenAI Realtime WS bridge when key is present")
     parser.add_argument("--dry-check", action="store_true", help="Check hardware budget, portable paths & model readiness")
     return parser.parse_args(argv)
 
@@ -773,6 +879,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         stt_ok = (model_dir / "model.bin").is_file()
         cloud_tags = [
             name for name, keys in (
+                ("openai", cfg.api.openai_keys),
                 ("groq", cfg.api.groq_keys),
                 ("gemini", cfg.api.gemini_keys),
                 ("openrouter", cfg.api.openrouter_keys),
@@ -782,7 +889,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"Batu Dry-Check (by Ankit / @Madryon — Permission required to modify/redistribute) | "
             f"OS: {platform.system()} | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco: {runtime.eco_mode} | "
             f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s) | "
-            f"Silero ONNX: {silero_ok} | Cloud keys: {', '.join(cloud_tags) or 'none'} | Ollama: {cfg.api.local_llm_url}"
+            f"Silero ONNX: {silero_ok} | Skydive Safety+UI+MCP: ready | Cloud keys: {', '.join(cloud_tags) or 'none'} | Ollama: {cfg.api.local_llm_url}"
         )
         return 0
 
@@ -807,6 +914,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         logger=log,
         offline=bool(args.offline),
         serve_peer=bool(args.serve_peer),
+        dry_run=bool(args.dry_run_actions or cfg.safety.dry_run_actions),
     )
 
     def _sig_handler(_signum: int, _frame: Any) -> None:
