@@ -112,6 +112,7 @@ def test_openai_realtime_client_loopback_ws_session_and_barge_in() -> None:
             }))
             await _send_ws_frame(writer, json.dumps({"type": "input_audio_buffer.speech_started"}))
             await _send_ws_frame(writer, json.dumps({"type": "response.done"}))
+            writer.write(b"\x88\x00")
             await writer.drain()
             writer.close()
 
