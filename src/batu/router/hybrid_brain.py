@@ -77,6 +77,7 @@ class HybridBrain:
         self._openai_idx = 0
         self._gemini_idx = 0
         self._groq_idx = 0
+        self._xai_idx = 0
         self._or_idx = 0
         self._fast_decider = FastDecider()
 
@@ -227,15 +228,13 @@ class HybridBrain:
         return self._parse_json_reply(str(msg.get("content", "")))
 
     def _query_gemini(self, key: str, prompt: str) -> Optional[dict[str, Any]]:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-2.0-flash:generateContent?key={key}"
-        )
+        model = (self._cfg.gemini_chat_model or "gemini-2.5-flash").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
         }
-        resp = self._http_post(url, payload, {}, self._cfg.timeout_s)
+        resp = self._http_post(url, payload, {"x-goog-api-key": key}, self._cfg.timeout_s)
         cands = resp.get("candidates") or []
         if not cands:
             return None
@@ -292,7 +291,29 @@ class HybridBrain:
                     self._cloud_down_until = now + self._cfg.cloud_backoff_s
                     return (None, "")
 
-        # 2. Gemini (key rotation)
+        # 3. xAI Grok (api.x.ai OpenAI-compatible)
+        if self._cfg.xai_keys:
+            for _ in range(len(self._cfg.xai_keys)):
+                key = self._cfg.xai_keys[self._xai_idx % len(self._cfg.xai_keys)]
+                self._xai_idx += 1
+                try:
+                    parsed = self._query_openai_compat(
+                        "https://api.x.ai/v1/chat/completions",
+                        key,
+                        self._cfg.xai_model or "grok-4.3",
+                        prompt,
+                    )
+                    if parsed:
+                        return (parsed, "xai")
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429:
+                        continue
+                    self._log.debug("xAI HTTP %s", exc.code)
+                except OSError:
+                    self._cloud_down_until = now + self._cfg.cloud_backoff_s
+                    return (None, "")
+
+        # 4. Gemini (key rotation)
         if self._cfg.gemini_keys:
             for _ in range(len(self._cfg.gemini_keys)):
                 key = self._cfg.gemini_keys[self._gemini_idx % len(self._cfg.gemini_keys)]
