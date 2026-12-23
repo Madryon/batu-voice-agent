@@ -71,8 +71,17 @@ class AudioCaptureStream:
         self._whisper_mode = False
         self._stream: Any = None
         self._native_rate = cfg.sample_rate
+        self._noise_floor_rms = 0.00010
         self._lock = threading.Lock()
         self.device_name = "default"
+
+    @property
+    def noise_floor_rms(self) -> float:
+        return self._noise_floor_rms
+
+    def set_noise_floor(self, floor_rms: float) -> None:
+        with self._lock:
+            self._noise_floor_rms = max(0.00005, min(0.02, float(floor_rms)))
 
     @property
     def whisper_mode(self) -> bool:
@@ -87,12 +96,16 @@ class AudioCaptureStream:
         return self._cfg.whisper_max_gain if self._whisper_mode else self._cfg.normal_max_gain
 
     def preprocess_chunk(self, chunk: np.ndarray) -> np.ndarray:
-        """Apply 90 Hz HPF + dynamic RMS soft-limiter AGC."""
-        filtered = self._hpf.process(chunk)
+        """Remove DC bias, apply 90 Hz HPF, and dynamic RMS soft-limiter AGC."""
+        arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
+        if arr.size > 0:
+            arr = arr - float(np.mean(arr))
+        filtered = self._hpf.process(arr)
         return rms_soft_limit_agc(
             filtered,
             target_rms=self._cfg.target_rms,
             max_gain=self.current_max_gain(),
+            noise_floor_rms=self._noise_floor_rms,
         )
 
     def _enqueue_raw(self, raw: np.ndarray) -> None:

@@ -7,6 +7,8 @@ from typing import Any, Optional, Sequence
 
 from rapidfuzz import fuzz, process
 
+from ..stt.fumble_recovery import apply_voice_phonetics, normalize_word_count
+
 
 @dataclass(frozen=True)
 class ParsedStep:
@@ -60,6 +62,32 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
      "system_power", {"action": "sleep"}),
     (re.compile(r"^lock(?:\s+(?:the\s+)?screen|\s+pc)?$", re.I),
      "system_power", {"action": "lock"}),
+    # Dictation & inline keyboard edits (word/multi-count MUST precede generic commands)
+    (re.compile(
+        r"^(?:backspace|back\s*space|delete|erase|remove)\s+(?:last\s+|the\s+)?"
+        r"(?P<count>\d+|one|two|to|too|three|four|five|six|seven|eight|nine|ten)\s+words?(?:\s+please)?$",
+        re.I,
+    ), "dictation_edit", {"action": "delete_word"}),
+    (re.compile(
+        r"^(?:backspace|back\s*space|delete|erase|remove)(?:\s+(?:the|last|a|one|complete|full|whole|entire))?\s+word$",
+        re.I,
+    ), "dictation_edit", {"action": "delete_word"}),
+    (re.compile(r"^(?:delete|erase|clear)\s+next\s+word$", re.I),
+     "dictation_edit", {"action": "delete_next_word"}),
+    (re.compile(
+        r"^(?:backspace|back\s*space)\s+(?P<count>\d+|one|two|to|too|three|four|five|six|seven|eight|nine|ten)"
+        r"(?:\s+(?:times?|letters?|characters?))?$",
+        re.I,
+    ), "dictation_edit", {"action": "backspace"}),
+    (re.compile(
+        r"^(?:press\s+|hit\s+)?delete(?:\s+(?:button|key))?\s+"
+        r"(?P<count>\d+|one|two|to|too|three|four|five|six|seven|eight|nine|ten)(?:\s+times?)?$",
+        re.I,
+    ), "dictation_edit", {"action": "delete"}),
+    (re.compile(r"^(?:delete|clear|remove|erase)\s+(?:this\s+|the\s+|current\s+)?line$", re.I),
+     "dictation_edit", {"action": "delete_line"}),
+    (re.compile(r"^(?:delete|clear|remove|erase)\s+all(?:\s+(?:the\s+)?(?:text|words|everything))?$", re.I),
+     "dictation_edit", {"action": "delete_all"}),
     # Skydive UI element targeting, number click, dry-run preview & pointing
     (re.compile(r"^(?:dry\s+run|preview)\s+click(?:\s+on)?\s+(?P<target>.+)$", re.I),
      "screen_click_target", {"dry_run": True}),
@@ -126,11 +154,30 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
 
 _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "backspace": ("dictation_edit", {"action": "backspace"}),
+    "backspace word": ("dictation_edit", {"action": "delete_word"}),
+    "backspace last word": ("dictation_edit", {"action": "delete_word"}),
+    "back space": ("dictation_edit", {"action": "backspace"}),
+    "back space word": ("dictation_edit", {"action": "delete_word"}),
+    "delete": ("dictation_edit", {"action": "delete"}),
+    "press delete": ("dictation_edit", {"action": "delete"}),
+    "hit delete": ("dictation_edit", {"action": "delete"}),
+    "delete button": ("dictation_edit", {"action": "delete"}),
+    "delete key": ("dictation_edit", {"action": "delete"}),
+    "delete word": ("dictation_edit", {"action": "delete_word"}),
     "delete last word": ("dictation_edit", {"action": "delete_word"}),
+    "erase word": ("dictation_edit", {"action": "delete_word"}),
+    "delete line": ("dictation_edit", {"action": "delete_line"}),
+    "clear line": ("dictation_edit", {"action": "delete_line"}),
+    "delete all": ("dictation_edit", {"action": "delete_all"}),
+    "clear all": ("dictation_edit", {"action": "delete_all"}),
     "undo": ("dictation_edit", {"action": "undo"}),
     "select all": ("dictation_edit", {"action": "select_all"}),
     "new line": ("dictation_edit", {"action": "new_line"}),
+    "next line": ("dictation_edit", {"action": "new_line"}),
+    "enter": ("dictation_edit", {"action": "new_line"}),
     "press enter": ("dictation_edit", {"action": "new_line"}),
+    "hit enter": ("dictation_edit", {"action": "new_line"}),
+    "return": ("dictation_edit", {"action": "new_line"}),
     "copy": ("dictation_edit", {"action": "copy"}),
     "paste": ("dictation_edit", {"action": "paste"}),
     "open keyboard": ("dictation_edit", {"action": "open_keyboard"}),
@@ -231,13 +278,15 @@ _FILLER_PREFIX_RE = re.compile(
 
 
 def _clean_utterance(text: str) -> str:
-    out = text.strip(" .!?,")
+    # Run phonetic repair BEFORE filler prefix removal so "batu face"/"batu space" -> "backspace"
+    out = apply_voice_phonetics(text.strip(" .!?,"))
     for _ in range(3):
         nxt = _FILLER_PREFIX_RE.sub("", out).strip(" .!?,")
         if not nxt or nxt == out:
             break
         out = nxt
-    return out
+    out = apply_voice_phonetics(out)
+    return out.strip(" .!?,")
 
 
 class CommandRouter:
@@ -267,6 +316,9 @@ class CommandRouter:
                     if v is not None:
                         dest_k = "name" if k == "hi_name" else ("target" if k == "hi_target" else k)
                         val = v.strip()
+                        if dest_k == "count":
+                            merged[dest_k] = normalize_word_count(val)
+                            continue
                         if dest_k == "target" and tool == "screen_click_target" and val.isdigit():
                             val = f"#{val}"
                         merged[dest_k] = val

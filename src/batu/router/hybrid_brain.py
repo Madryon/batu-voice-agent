@@ -16,6 +16,7 @@ from rapidfuzz import fuzz, process
 from ..config import APIConfig
 from ..core.redact import redact
 from ..core.registry import ToolRegistry
+from ..stt.fumble_recovery import apply_voice_phonetics
 from .command_router import CommandRouter, ParsedStep
 from .fast_decider import FastDecider
 
@@ -97,13 +98,12 @@ class HybridBrain:
         return hit[0] if hit is not None else target
 
     def local_recover(self, text: str) -> Optional[BrainDecision]:
-        """Fast 0-ms offline recovery for noisy STT edges and fuzzy app commands."""
-        trimmed = text.strip(" ,.!?")
+        """Fast 0-ms offline recovery for noisy STT edges, fumbles, phonetics & fuzzy app commands."""
+        trimmed = apply_voice_phonetics(text.strip(" ,.!?")) or text.strip(" ,.!?")
         for _ in range(3):
             nxt = _NOISY_LEAD_RE.sub("", trimmed).strip(" ,.!?")
-            if not nxt or nxt == trimmed:
-                break
-            trimmed = nxt
+            if nxt:
+                trimmed = nxt
             routed = self._router.route(trimmed)
             if routed.kind == "steps" and routed.steps:
                 fixed_steps = tuple(
@@ -117,6 +117,8 @@ class HybridBrain:
                     for s in routed.steps
                 )
                 return BrainDecision(kind="plan", steps=fixed_steps, provider="local-recover")
+            if not nxt or nxt == trimmed:
+                break
 
         m = re.match(r"^(?P<verb>open|launch|close|exit|quit)\s+(?P<target>.+)$", trimmed, re.IGNORECASE)
         if m:
