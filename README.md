@@ -87,3 +87,10 @@ Adapted from audited MIT-licensed open-source Skydive implementations (`walidbou
 - **Validated Voice Routines (`src/batu/core/routines.py`):** Say `"save routine morning as open brave and then open youtube"` and `"run routine morning"` (validated against secrets and stored in SQLite).
 - **Zero-Dependency OpenAI Realtime & Chat-Supervisor (`src/batu/router/realtime_ws.py`, `src/batu/router/fast_decider.py`):** Pure stdlib RFC-6455 WebSocket support for `gpt-realtime-2.1` + `StreamGuard` chunk deduplication when `OPENAI_API_KEY` is configured, while remaining 100% offline/zero-key by default.
 - **Lightweight Stdio MCP Server (`python -m batu.mcp_server`):** Exposes safe screen inspection & non-destructive commands to local AI IDEs with `redact()` and MCP non-escalation enforcement.
+
+## Voice Adaptation, Fumble Recovery & Text Editing
+
+- **Complete Word Backspace & Forward Delete:** Say `"backspace"` (1 letter), `"backspace 3"` (3 letters), `"backspace word"` / `"delete word"` (1 complete word via `Ctrl+Backspace`), `"backspace 3 words"`, `"delete"` / `"press delete"` / `"delete button"` (forward `Delete` key), `"delete line"`, `"delete all"`, or `"enter"` (works in both Command and Dictation modes).
+- **Personal Voice Calibration (`scripts/train_voice.py` / `--train-voice`):** Measures your room noise floor (stopping fan hiss hallucinations) and records your real pronunciation of key commands into SQLite + Whisper hotwords (`python scripts/train_voice.py`).
+- **Live Self-Correction & Fumble Tolerance:** Say `"no, I said <command>"` right after any misheard phrase to teach Batu in SQLite and execute immediately; `850 ms` VAD headroom + disfluency cleaning handles stutters and mid-sentence pauses (`"uh, open chrome wait no open brave"`).
+- **Higher-Accuracy Local Model (Optional):** Download INT8 `small.en` (~244 MB) or multilingual `small` (English + Hindi) with `python scripts/download_models.py --models small.en` and run with `--stt-model small.en`.

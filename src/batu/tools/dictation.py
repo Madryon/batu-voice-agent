@@ -87,9 +87,10 @@ class ClipboardTyper:
         preview = txt[:320] + ("..." if len(txt) > 320 else "")
         return ToolResult(True, f"Clipboard: {preview}", data=txt)
 
-    def edit(self, action: str) -> ToolResult:
-        """Execute inline dictation editing shortcut or launch on-screen keyboard."""
+    def edit(self, action: str, count: int = 1) -> ToolResult:
+        """Execute inline dictation editing shortcut (single or multi-count) or open OS keyboard."""
         act = action.lower().strip()
+        repeats = max(1, min(25, int(count or 1)))
         if act == "open_keyboard":
             if self._sys == "Windows":
                 if hasattr(os, "startfile"):
@@ -103,10 +104,27 @@ class ClipboardTyper:
             return ToolResult(True, "On-screen keyboard requested.")
 
         mod = "cmd" if self._sys == "Darwin" else "ctrl"
+        if act == "delete_line":
+            self._trigger_hotkey("home")
+            if self._sys == "Darwin":
+                self._trigger_hotkey("shift", "cmd", "right")
+            else:
+                self._trigger_hotkey("shift", "end")
+            self._trigger_hotkey("backspace")
+            return ToolResult(True, "Dictation edit: deleted current line.")
+
+        if act == "delete_all":
+            self._trigger_hotkey(mod, "a")
+            self._trigger_hotkey("backspace")
+            return ToolResult(True, "Dictation edit: deleted all text.")
+
         del_word = ("alt", "backspace") if self._sys == "Darwin" else ("ctrl", "backspace")
+        del_next_word = ("alt", "delete") if self._sys == "Darwin" else ("ctrl", "delete")
         mapping: dict[str, tuple[str, ...]] = {
             "backspace": ("backspace",),
+            "delete": ("delete",),
             "delete_word": del_word,
+            "delete_next_word": del_next_word,
             "undo": (mod, "z"),
             "select_all": (mod, "a"),
             "new_line": ("enter",),
@@ -116,8 +134,12 @@ class ClipboardTyper:
         seq = mapping.get(act)
         if seq is None:
             return ToolResult(False, f"Unsupported edit '{act}'.")
-        self._trigger_hotkey(*seq)
-        return ToolResult(True, f"Dictation edit: {act.replace('_', ' ')}.")
+        for idx in range(repeats):
+            self._trigger_hotkey(*seq)
+            if idx + 1 < repeats and self._delay > 0:
+                time.sleep(min(0.015, self._delay))
+        suffix = f" x{repeats}" if repeats > 1 else ""
+        return ToolResult(True, f"Dictation edit: {act.replace('_', ' ')}{suffix}.")
 
 
 def register_dictation_tools(registry: ToolRegistry, typer: ClipboardTyper) -> None:
@@ -134,10 +156,13 @@ def register_dictation_tools(registry: ToolRegistry, typer: ClipboardTyper) -> N
     )
     registry.register(
         "dictation_edit",
-        "Perform inline editing hotkey or open on-screen keyboard",
+        "Perform inline editing hotkey (backspace, backspace word, delete, delete all) or open keyboard",
         RiskTier.SAFE,
-        lambda args: typer.edit(str(args.get("action", ""))),
-        arg_keys=("action",),
+        lambda args: typer.edit(
+            str(args.get("action", "")),
+            count=int(args.get("count", 1) or 1),
+        ),
+        arg_keys=("action", "count"),
     )
     registry.register(
         "read_clipboard",

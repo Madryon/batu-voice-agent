@@ -16,6 +16,8 @@ DEFAULT_MODELS_DIR = ROOT / "models"
 WHISPER_REPOS: dict[str, tuple[str, str, int]] = {
     "tiny.en": ("Systran/faster-whisper-tiny.en", "tiny.en INT8", 40),
     "base.en": ("Systran/faster-whisper-base.en", "base.en INT8", 75),
+    "small.en": ("Systran/faster-whisper-small.en", "small.en INT8 (higher English accuracy)", 244),
+    "small": ("Systran/faster-whisper-small", "small INT8 (multilingual EN+HI)", 244),
 }
 
 SILERO_ONNX_URL = (

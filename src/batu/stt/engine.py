@@ -142,8 +142,9 @@ class WhisperInt8Engine:
         if arr.size == 0:
             return TranscriptResult("", filtered_reason="empty")
         prompt = self._stt.initial_prompt
-        if extra_hotwords:
-            prompt = f"{prompt}, {', '.join(extra_hotwords[:16])}"
+        hotword_list = list(dict.fromkeys(str(w).strip() for w in extra_hotwords if str(w).strip()))
+        if hotword_list:
+            prompt = f"{prompt}, {', '.join(hotword_list[:20])}" if prompt else ", ".join(hotword_list[:20])
 
         t0 = self._time()
         with self._lock:
@@ -156,11 +157,14 @@ class WhisperInt8Engine:
                 "vad_filter": False,
                 "without_timestamps": True,
             }
+            if hotword_list:
+                tx_kwargs["hotwords"] = " ".join(hotword_list[:24])
             if self._model_name.endswith(".en"):
                 tx_kwargs["language"] = "en"
             try:
                 segs_iter, _info = model.transcribe(arr, **tx_kwargs)
             except TypeError:
+                tx_kwargs.pop("hotwords", None)
                 tx_kwargs.pop("without_timestamps", None)
                 tx_kwargs.pop("language", None)
                 segs_iter, _info = model.transcribe(arr, **tx_kwargs)

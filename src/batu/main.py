@@ -48,7 +48,13 @@ from .core import (
     redact,
 )
 from .router import CommandRouter, FastDecider, HybridBrain
-from .stt import AutocorrectPipeline, WhisperInt8Engine
+from .stt import (
+    AutocorrectPipeline,
+    VoiceAdaptationTrainer,
+    WhisperInt8Engine,
+    clean_fumbles,
+    parse_spoken_repair,
+)
 from .tools import ClipboardTyper, ToolSuite, register_all_tools
 from .ui import ChimePlayer, SpeechSpeaker, StatusOrb, TrayController
 
@@ -283,6 +289,9 @@ class BatuDaemon:
             logger=self.log,
         )
         self.autocorrect = AutocorrectPipeline(memory=self.memory, whitelist=cfg.hotwords, logger=self.log)
+        self.trainer = VoiceAdaptationTrainer(memory=self.memory, autocorrect=self.autocorrect, logger=self.log)
+        saved_floor = self.trainer.load_noise_floor(default=self.audio.noise_floor_rms)
+        self.audio.set_noise_floor(saved_floor)
         self.router = router or CommandRouter()
         self.brain = brain or HybridBrain(cfg.api, self.router, cfg.app_aliases, logger=self.log)
         self.registry = ToolRegistry(memory=self.memory, bus=self.bus)
@@ -308,6 +317,7 @@ class BatuDaemon:
             arg_keys=("peer", "cmd"),
         )
         self._history: list[str] = []
+        self._last_heard_raw: str = ""
         self.peer_server: Optional[PeerBridgeServer] = None
         if cfg.peer.enabled or serve_peer:
             self.peer_server = PeerBridgeServer(
@@ -466,6 +476,27 @@ class BatuDaemon:
                 return "I am listening."
             return ""
 
+        # Handle interactive voice repair ("no, I said open youtube") before overwriting _last_heard_raw
+        if state != AgentState.DICTATION and state != AgentState.AWAITING_CONFIRM:
+            repaired_target = parse_spoken_repair(text)
+            if repaired_target is not None:
+                prev_heard = self._last_heard_raw
+                if prev_heard and prev_heard.lower().strip(" .!?,") != repaired_target.lower().strip(" .!?,"):
+                    self.trainer.adapt_phrase(repaired_target, prev_heard)
+                exec_out = self.handle_transcript(repaired_target)
+                learned_note = f"Learned '{prev_heard}' -> '{repaired_target}'. " if prev_heard else ""
+                return f"{learned_note}{exec_out}".strip()
+
+        raw_snapshot = text
+        if not text.lower().lstrip().startswith("replace "):
+            corrected_cmd = self.memory.apply_corrections(text)
+            if corrected_cmd != text:
+                text = corrected_cmd
+            else:
+                text = clean_fumbles(text)
+                if not text:
+                    return ""
+
         if state == AgentState.AWAITING_CONFIRM:
             pending = self.state_machine.pending_confirmation
             routed_confirm = self.router.route(text)
@@ -510,6 +541,7 @@ class BatuDaemon:
                 # Unrelated utterance aborts confirmation safely and falls through as new command
                 self.registry.cancel_pending(self.state_machine)
 
+        self._last_heard_raw = raw_snapshot
         if state != AgentState.DICTATION and is_barge_stop(text):
             self.speaker.interrupt()
             self.registry.cancel_pending(self.state_machine)
@@ -722,7 +754,11 @@ class BatuDaemon:
             if item is _STOP:
                 break
             try:
-                res = self.stt.transcribe(np.asarray(item, dtype=np.float32), extra_hotwords=self.cfg.hotwords)
+                learned_hotwords = list(self.cfg.hotwords)
+                for target_phrase in self.memory.get_corrections().values():
+                    if target_phrase not in learned_hotwords:
+                        learned_hotwords.append(target_phrase)
+                res = self.stt.transcribe(np.asarray(item, dtype=np.float32), extra_hotwords=learned_hotwords)
                 if res.text:
                     reply = self.handle_transcript(res.text)
                     shown_out = reply or (
@@ -845,6 +881,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--serve-peer", action="store_true", help="Expose token-authenticated PeerBridge HTTP server")
     parser.add_argument("--dry-run-actions", action="store_true", help="Preview UI clicks instead of clicking live")
     parser.add_argument("--realtime", action="store_true", help="Enable OpenAI Realtime WS bridge when key is present")
+    parser.add_argument("--stt-model", type=str, default=None, help="Override STT model dir (e.g. tiny.en, base.en, small.en, small)")
+    parser.add_argument("--train-voice", action="store_true", help="Calibrate microphone & train personal voice corrections into SQLite")
     parser.add_argument("--dry-check", action="store_true", help="Check hardware budget, portable paths & model readiness")
     return parser.parse_args(argv)
 
@@ -872,6 +910,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cfg = load_config(args.config)
     log = _setup_logging(cfg.paths.log_dir)
     runtime = resolve_runtime_profile(cfg)
+    if args.stt_model:
+        runtime = RuntimeProfile(
+            eco_mode=runtime.eco_mode,
+            free_ram_gb=runtime.free_ram_gb,
+            stt_model_name=str(args.stt_model).strip(),
+            stt_auto_unload_s=runtime.stt_auto_unload_s,
+        )
+
+    if args.train_voice:
+        from scripts.train_voice import run_interactive_training  # type: ignore[import-not-found]
+        return int(run_interactive_training(cfg=cfg, model_name=runtime.stt_model_name))
 
     if args.dry_check:
         model_dir = cfg.paths.models_dir / runtime.stt_model_name
