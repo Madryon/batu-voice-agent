@@ -28,7 +28,14 @@ jobs:
       - name: Byte-compile modular codebase
         run: python -m compileall src scripts tests
       - name: Run offline pytest suite
-        run: python -m pytest -v
+        run: |
+          set +e
+          python -m pytest -v --tb=short --junitxml=/tmp/pytest-report.xml
+          rc=$?
+          if [ $rc -ne 0 ] && [ -f /tmp/pytest-report.xml ]; then
+            python -c "import xml.etree.ElementTree as ET; root=ET.parse('/tmp/pytest-report.xml').getroot(); [(lambda f: print(f'::error title={tc.attrib.get(\"classname\")}.{tc.attrib.get(\"name\")}::{(f.text or \"\").strip()[:900].replace(chr(10), \" | \")}'))(tc.find('failure') if tc.find('failure') is not None else tc.find('error')) for tc in root.iter('testcase') if (tc.find('failure') is not None or tc.find('error') is not None)]"
+          fi
+          exit $rc
       - name: Verify hardware dry-check and mocked RAM/RTF budgets
         run: |
           PYTHONPATH=src python -m batu.main --dry-check
