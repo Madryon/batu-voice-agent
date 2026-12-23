@@ -196,12 +196,15 @@ def test_daemon_skydive_killswitch_routines_and_dynamic_confirm(tmp_path: Path) 
         assert daemon.handle_transcript("ruko") == "Stopped."
         assert daemon.speaker.interrupted_count >= 1
 
-        # Esc x2 via input_monitor fires KillSwitch
+        # Esc x2 via input_monitor fires KillSwitch; mock monotonic clock so VM uptime never breaks 0.4s yield check
+        mon_clock = [50.0]
+        daemon.input_monitor._time = lambda: mon_clock[0]  # type: ignore[attr-defined]
         daemon.input_monitor.handle("key_down", ESC_KEYCODE, False, now=50.0)
         daemon.input_monitor.handle("key_down", ESC_KEYCODE, False, now=50.3)
         assert daemon.killswitch.stopped is True
+        mon_clock[0] = 51.0
 
-        # Safe target click succeeds directly
+        # Safe target click succeeds directly once >0.4s past human input
         assert "Clicked" in daemon.handle_transcript("click 1")
         assert len(clicks) == 1
 
