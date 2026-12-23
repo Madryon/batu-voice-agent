@@ -50,6 +50,8 @@ from .core import (
 from .router import CommandRouter, FastDecider, HybridBrain
 from .stt import (
     AutocorrectPipeline,
+    GeminiAudioSTT,
+    HybridSTTEngine,
     VoiceAdaptationTrainer,
     WhisperInt8Engine,
     clean_fumbles,
@@ -231,6 +233,7 @@ class BatuDaemon:
         serve_peer: bool = False,
         dry_run: Optional[bool] = None,
         input_monitor: Optional[UserInputMonitor] = None,
+        gemini_stt: Optional[bool] = None,
     ) -> None:
         self.cfg = cfg
         self.offline_override = bool(offline)
@@ -280,7 +283,7 @@ class BatuDaemon:
             media_guard=self.media_guard,
             logger=self.log,
         )
-        self.stt = stt or WhisperInt8Engine(
+        local_stt = stt or WhisperInt8Engine(
             cfg.paths.models_dir,
             self.runtime.stt_model_name,
             cfg.stt,
@@ -288,6 +291,25 @@ class BatuDaemon:
             auto_unload_s=self.runtime.stt_auto_unload_s,
             logger=self.log,
         )
+        use_gemini_stt = (cfg.api.gemini_stt_enabled if gemini_stt is None else bool(gemini_stt)) and not self.offline_override
+        if stt is None and use_gemini_stt and cfg.api.gemini_keys:
+            cloud_stt = GeminiAudioSTT(
+                cfg.api.gemini_keys,
+                model=cfg.api.gemini_stt_model,
+                timeout_s=cfg.api.timeout_s,
+                backoff_s=cfg.api.cloud_backoff_s,
+                sample_rate=cfg.audio.sample_rate,
+                logger=self.log,
+            )
+            self.stt: Any = HybridSTTEngine(
+                local_stt,
+                cloud_stt,
+                enabled=True,
+                offline_mode=self.offline_override,
+                logger=self.log,
+            )
+        else:
+            self.stt = local_stt
         self.autocorrect = AutocorrectPipeline(memory=self.memory, whitelist=cfg.hotwords, logger=self.log)
         self.trainer = VoiceAdaptationTrainer(memory=self.memory, autocorrect=self.autocorrect, logger=self.log)
         saved_floor = self.trainer.load_noise_floor(default=self.audio.noise_floor_rms)
@@ -881,6 +903,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--serve-peer", action="store_true", help="Expose token-authenticated PeerBridge HTTP server")
     parser.add_argument("--dry-run-actions", action="store_true", help="Preview UI clicks instead of clicking live")
     parser.add_argument("--realtime", action="store_true", help="Enable OpenAI Realtime WS bridge when key is present")
+    parser.add_argument("--gemini-stt", action="store_true", help="Use Gemini Audio inline-WAV STT when GEMINI_API_KEY is set (falls back to offline Whisper)")
     parser.add_argument("--stt-model", type=str, default=None, help="Override STT model dir (e.g. tiny.en, base.en, small.en, small)")
     parser.add_argument("--train-voice", action="store_true", help="Calibrate microphone & train personal voice corrections into SQLite")
     parser.add_argument("--dry-check", action="store_true", help="Check hardware budget, portable paths & model readiness")
@@ -930,14 +953,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             name for name, keys in (
                 ("openai", cfg.api.openai_keys),
                 ("groq", cfg.api.groq_keys),
+                ("xai", cfg.api.xai_keys),
                 ("gemini", cfg.api.gemini_keys),
                 ("openrouter", cfg.api.openrouter_keys),
             ) if keys
         ]
+        gem_stt_ready = bool((cfg.api.gemini_stt_enabled or args.gemini_stt) and cfg.api.gemini_keys and not args.offline)
         print(
             f"Batu Dry-Check (by Ankit / @Madryon — Permission required to modify/redistribute) | "
             f"OS: {platform.system()} | Free RAM: {runtime.free_ram_gb:.2f} GB | Eco: {runtime.eco_mode} | "
-            f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s) | "
+            f"STT: {runtime.stt_model_name} (present={stt_ok}, unload={runtime.stt_auto_unload_s}s, gemini_stt={gem_stt_ready}) | "
             f"Silero ONNX: {silero_ok} | Skydive Safety+UI+MCP: ready | Cloud keys: {', '.join(cloud_tags) or 'none'} | Ollama: {cfg.api.local_llm_url}"
         )
         return 0
@@ -964,6 +989,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         offline=bool(args.offline),
         serve_peer=bool(args.serve_peer),
         dry_run=bool(args.dry_run_actions or cfg.safety.dry_run_actions),
+        gemini_stt=True if args.gemini_stt else None,
     )
 
     def _sig_handler(_signum: int, _frame: Any) -> None:

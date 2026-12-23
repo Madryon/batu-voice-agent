@@ -7,17 +7,20 @@ from types import SimpleNamespace
 import numpy as np
 
 from batu.audio import AudioCaptureStream
-from batu.config import AudioConfig, BatuConfig, HardwareConfig, STTConfig
-from batu.core import AgentState, MemoryStore
+from batu.config import APIConfig, AudioConfig, BatuConfig, HardwareConfig, STTConfig
+from batu.core import AgentState, MemoryStore, RiskTier, ToolRegistry, ToolResult, redact
 from batu.main import BatuDaemon
-from batu.router import CommandRouter
+from batu.router import CommandRouter, HybridBrain
 from batu.stt import (
+    GeminiAudioSTT,
+    HybridSTTEngine,
     VoiceAdaptationTrainer,
     WhisperInt8Engine,
     apply_voice_phonetics,
     clean_fumbles,
     measure_noise_floor_rms,
     parse_spoken_repair,
+    pcm_f32_to_wav_bytes,
 )
 from batu.tools import AppsWebToolkit, ClipboardTyper, register_all_tools
 
@@ -199,3 +202,97 @@ def test_train_voice_script_mock_passes() -> None:
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Adapted=True" in proc.stdout
+
+
+def test_new_tab_real_log_repairs_and_comma_and_type_chaining() -> None:
+    router = CommandRouter()
+
+    for phrase in ("new tab", "open new tab", "new dev", "new stamp", "new dab", "new tab kholo"):
+        res = router.route(phrase)
+        assert res.kind == "steps", phrase
+        assert res.steps[0].tool == "hotkey_action" and res.steps[0].args["action"] == "new_tab", phrase
+
+    for phrase in ("close tab", "close dab", "close gem", "close dev", "close 10", "tab band karo"):
+        res = router.route(phrase)
+        assert res.kind == "steps", phrase
+        assert res.steps[0].tool == "hotkey_action" and res.steps[0].args["action"] == "close_tab", phrase
+
+    assert router.route("close breathe").steps[0].args["name"] == "brave"
+
+    r_type_comma = router.route("type, my name is Ankit")
+    assert r_type_comma.steps[0].tool == "type_text"
+    assert r_type_comma.steps[0].args["text"] == "my name is Ankit"
+
+    r_yt_only = router.route("search in youtube")
+    assert r_yt_only.steps[0].tool == "open_app" and r_yt_only.steps[0].args["name"] == "youtube"
+
+    r_yt_q = router.route("search lo fi beats in youtube")
+    assert r_yt_q.steps[0].tool == "web_search"
+    assert r_yt_q.steps[0].args["engine"] == "youtube"
+    assert r_yt_q.steps[0].args["query"] == "lo fi beats"
+
+    r_chain = router.route("open youtube and type python tutorial")
+    assert len(r_chain.steps) == 2
+    assert r_chain.steps[0].tool == "open_app" and r_chain.steps[0].args["name"] == "youtube"
+    assert r_chain.steps[1].tool == "type_text" and r_chain.steps[1].args["text"] == "python tutorial"
+
+    mem = MemoryStore(":memory:")
+    added = VoiceAdaptationTrainer(memory=mem).seed_common_repairs()
+    assert added >= 5
+    assert mem.apply_corrections("new stamp") == "new tab"
+
+
+def test_gemini_audio_stt_and_xai_grok_routing_with_offline_fallback(tmp_path: Path) -> None:
+    wav_bytes = pcm_f32_to_wav_bytes(np.zeros(3200, dtype=np.float32), 16000)
+    assert wav_bytes[:4] == b"RIFF" and wav_bytes[8:12] == b"WAVE"
+
+    seen: list[tuple[str, dict[str, object], dict[str, str]]] = []
+    calls = 0
+
+    def _post_ok(url: str, payload: dict[str, object], headers: dict[str, str], _timeout: float) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        seen.append((url, payload, headers))
+        if calls == 1:
+            import urllib.error
+            raise urllib.error.HTTPError(url, 429, "rate limit", {}, None)  # type: ignore[arg-type]
+        return {"candidates": [{"content": {"parts": [{"text": "open new tab"}]}}]}
+
+    gem = GeminiAudioSTT(("key-one", "key-two"), model="gemini-2.5-flash", http_post_fn=_post_ok)
+    local = WhisperInt8Engine(
+        tmp_path, "base.en", STTConfig(), HardwareConfig(),
+        model_factory=lambda *_a, **_kw: SimpleNamespace(
+            transcribe=lambda *_args, **_kw2: ([SimpleNamespace(text="new tab", no_speech_prob=0.05, avg_logprob=-0.1)], object())
+        ),
+    )
+    hybrid = HybridSTTEngine(local, gem, enabled=True, offline_mode=False)
+
+    out = hybrid.transcribe(np.ones(3200, dtype=np.float32), extra_hotwords=("new tab",))
+    assert out.text == "open new tab"
+    assert len(seen) == 2 and seen[1][2].get("x-goog-api-key") == "key-two"
+
+    # Network failure gracefully falls back to local INT8 Whisper without raising
+    gem_offline = GeminiAudioSTT(("key-one",), http_post_fn=lambda *_a: (_ for _ in ()).throw(OSError("offline")))
+    hybrid_offline = HybridSTTEngine(local, gem_offline, enabled=True, offline_mode=False)
+    fallback_out = hybrid_offline.transcribe(np.ones(3200, dtype=np.float32))
+    assert fallback_out.text == "new tab"
+
+    # xAI Grok API routing & secret redaction check
+    grok_calls: list[tuple[str, dict[str, object], dict[str, str]]] = []
+
+    def _grok_post(url: str, payload: dict[str, object], headers: dict[str, str], _timeout: float) -> dict[str, object]:
+        grok_calls.append((url, payload, headers))
+        return {"choices": [{"message": {"content": '{"steps":[{"tool":"hotkey_action","args":{"action":"new_tab"}}],"say":"Opening new tab"}'}}]}
+
+    reg = ToolRegistry(memory=MemoryStore(":memory:"))
+    reg.register("hotkey_action", "hotkey", RiskTier.SAFE, lambda a: ToolResult(True, "ok"), arg_keys=("action",))
+    brain = HybridBrain(
+        APIConfig(local_llm_url="", xai_keys=("xai-secret-token-123456",), xai_model="grok-4.3"),
+        CommandRouter(),
+        http_post_fn=_grok_post,
+    )
+    dec = brain.resolve("please add another browser page", reg)
+    assert dec.kind == "plan" and dec.provider == "xai"
+    assert dec.steps[0].args["action"] == "new_tab"
+    assert grok_calls[0][0] == "https://api.x.ai/v1/chat/completions"
+    assert redact("XAI_API_KEY=my-secret-grok-key-99999") == "XAI_API_KEY=[redacted]"

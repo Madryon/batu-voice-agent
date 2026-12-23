@@ -41,6 +41,7 @@ def run_interactive_training(
     cfg: Optional[BatuConfig] = None,
     model_name: Optional[str] = None,
     use_mock: bool = False,
+    seed_defaults: bool = False,
 ) -> int:
     conf = cfg or load_config(ROOT / "config.yaml")
     runtime = resolve_runtime_profile(conf)
@@ -50,6 +51,10 @@ def run_interactive_training(
     trainer = VoiceAdaptationTrainer(memory=mem, autocorrect=autocorrect)
 
     try:
+        if seed_defaults:
+            added = trainer.seed_common_repairs()
+            print(f"[Seeded Repairs] Added {added} log-verified voice repairs in {conf.paths.db_path}.")
+            return 0
         if use_mock:
             t = np.arange(1600, dtype=np.float32) / 16000.0
             sample = (0.0014 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
@@ -146,8 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Batu Personal Voice Calibration & Correction Trainer")
     ap.add_argument("--model", type=str, default=None, help="Whisper model dir (tiny.en, base.en, small.en, small)")
     ap.add_argument("--mock", action="store_true", help="Run non-interactive CI check")
+    ap.add_argument("--seed-defaults", action="store_true", help="Seed common log-verified repairs (new tab, close tab, etc.) into SQLite without mic")
     args = ap.parse_args(argv)
-    return run_interactive_training(model_name=args.model, use_mock=args.mock)
+    return run_interactive_training(model_name=args.model, use_mock=args.mock, seed_defaults=args.seed_defaults)
 
 
 if __name__ == "__main__":

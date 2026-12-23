@@ -21,7 +21,13 @@ DEFAULT_TRAINING_PHRASES: tuple[str, ...] = (
     "open youtube",
     "open chrome",
     "open brave",
+    "open gemini",
+    "open whatsapp",
+    "new tab",
+    "open new tab",
     "close tab",
+    "next tab",
+    "search on youtube",
     "backspace",
     "backspace word",
     "backspace 3 words",
@@ -99,6 +105,29 @@ class VoiceAdaptationTrainer:
             return max(0.00005, min(0.02, float(raw)))
         except ValueError:
             return default
+
+    def seed_common_repairs(self) -> int:
+        """Seed log-verified mishears into SQLite so Whisper hotwords & corrections adapt immediately."""
+        pairs = (
+            ("new dev", "new tab"),
+            ("new stamp", "new tab"),
+            ("new dab", "new tab"),
+            ("new dad", "new tab"),
+            ("new tap", "new tab"),
+            ("close dab", "close tab"),
+            ("close dev", "close tab"),
+            ("close gem", "close tab"),
+            ("close breathe", "close brave"),
+            ("open you do", "open youtube"),
+        )
+        existing = self._memory.get_corrections()
+        added = 0
+        for wrong, right in pairs:
+            if wrong not in existing:
+                self._autocorrect.teach(wrong, right)
+                added += 1
+        self._autocorrect.add_whitelist_terms(("new", "tab", "close", "youtube", "brave", "gemini"))
+        return added
 
     def run_session(
         self,

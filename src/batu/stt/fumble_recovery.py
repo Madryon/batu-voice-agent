@@ -38,6 +38,9 @@ _PHONETIC_COMMAND_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(backspace|delete)\b(?:\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten))?\s+\bworld\b", re.I),
      lambda m: f"{m.group(1)} {(m.group(2) + ' ') if m.group(2) else ''}word"),  # type: ignore[arg-type]
     (re.compile(r"\b(close|open|new|next|previous|switch)\s+10\b", re.I), r"\1 tab"),
+    (re.compile(r"^(?:open\s+(?:a\s+)?)?new\s+(?:dev|dab|dabbed|stamp|dad|tag|tap|tabbed|temp|step)$", re.I), "new tab"),
+    (re.compile(r"\b(close|next|previous|switch)\s+(?:dev|dab|dabbed|stamp|dad|tap|tag|gem)\b", re.I), r"\1 tab"),
+    (re.compile(r"^close\s+breathe$", re.I), "close brave"),
     (re.compile(r"^(?:deludor|the\s+leader|dill\s+it|del\s+it)$", re.I), "delete"),
     (re.compile(r"^remove\s+all(?:\s+(?:the|of\s+the))?\s+(?:text|test|words)$", re.I), "delete all"),
     (re.compile(r"^remove\s+(?:the|this)\s+(?:text|test)$", re.I), "delete line"),
@@ -65,7 +68,7 @@ def clean_fumbles(text: str, *, preserve_literal_type: bool = True) -> str:
 
     low = out.lower()
     if preserve_literal_type and (
-        low.startswith(("type ", "replace ", "save routine ", "run command "))
+        low.startswith(("type ", "type,", "type:", "replace ", "save routine ", "run command "))
     ):
         return out
 
@@ -89,7 +92,7 @@ def apply_voice_phonetics(text: str) -> str:
     if not out:
         return ""
     low = out.lower()
-    if low.startswith(("type ", "replace ", "save routine ", "run command ")):
+    if low.startswith(("type ", "type,", "type:", "replace ", "save routine ", "run command ")):
         return out
     for pat, repl in _PHONETIC_COMMAND_RULES:
         out = pat.sub(repl, out)

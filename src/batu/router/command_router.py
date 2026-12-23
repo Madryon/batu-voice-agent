@@ -33,7 +33,7 @@ _SOFT_CHAIN_SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 _APP_MULTI_CLAUSE_RE = re.compile(
-    r",|\band\s+(?:open|launch|start|close|exit|quit|go\s+to|turn\s+off|shut\s*down|restart)\b",
+    r",|\band\s+(?:open|launch|start|close|exit|quit|go\s+to|type|turn\s+off|shut\s*down|restart)\b",
     re.IGNORECASE,
 )
 
@@ -108,7 +108,7 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     # One-shot typing & raw CLI (preserve inner text case cleanly)
     (re.compile(r"^type\s+(?:this(?:\s+and\s+then)?|on\s+(?:the\s+)?screen)[:,\s]+(?P<text>.+)$", re.I),
      "type_text", {}),
-    (re.compile(r"^type\s+(?P<text>.+)$", re.I), "type_text", {}),
+    (re.compile(r"^type(?:[,:]+\s*|\s+)(?P<text>.+)$", re.I), "type_text", {}),
     (re.compile(r"^run\s+command\s+(?P<cmd>.+)$", re.I), "raw_cli", {}),
     (re.compile(r"^run\s+python\s+(?P<target>.+)$", re.I), "dev_cli", {"action": "run_python"}),
     # Stateful filesystem commands (must precede generic open <app>)
@@ -136,12 +136,18 @@ _PARAM_PATTERNS: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
      "web_search", {}),
     (re.compile(r"^open\s+search(?:\s+bar)?$", re.I),
      "open_app", {"name": "google"}),
-    (re.compile(r"^search\s+(?P<engine>youtube|github|google|duckduckgo|bing)\s+(?:for\s+)?(?P<query>.+)$", re.I),
+    (re.compile(r"^search\s+(?:for\s+)?(?P<query>.+?)\s+(?:in|on)\s+(?P<engine>youtube|github|google|duckduckgo|bing)$", re.I),
+     "web_search", {}),
+    (re.compile(r"^search\s+(?:in|on)\s+(?P<name>youtube|you\s+tube|google|github)$", re.I),
+     "open_app", {}),
+    (re.compile(r"^search\s+(?:(?:in|on)\s+)?(?P<engine>youtube|github|google|duckduckgo|bing)\s+(?:for\s+)?(?P<query>.+)$", re.I),
      "web_search", {}),
     (re.compile(r"^(?:search|google|look\s+up)\s+(?:(?:the\s+web|online)\s+)?(?:for\s+)?(?P<query>.+)$", re.I),
      "web_search", {"engine": "google"}),
     # Tabs / close app / exit app
-    (re.compile(r"^close\s+(?:this\s+|the\s+|current\s+)?tab$", re.I),
+    (re.compile(r"^(?:open|create|make|start)\s+(?:a\s+)?new\s+tab$|^(?:ek\s+)?naya\s+tab(?:\s+kholo)?$", re.I),
+     "hotkey_action", {"action": "new_tab"}),
+    (re.compile(r"^close\s+(?:this\s+|the\s+|current\s+)?tab$|^tab\s+band\s+karo$", re.I),
      "hotkey_action", {"action": "close_tab"}),
     (re.compile(r"^(?:close|exit|quit)\s+(?:(?:this|the|current|active)\s+)?(?:app|application|window)$", re.I),
      "close_app", {"name": ""}),
@@ -182,6 +188,13 @@ _EXACT_COMMANDS: dict[str, tuple[str, dict[str, Any]]] = {
     "paste": ("dictation_edit", {"action": "paste"}),
     "open keyboard": ("dictation_edit", {"action": "open_keyboard"}),
     "new tab": ("hotkey_action", {"action": "new_tab"}),
+    "open new tab": ("hotkey_action", {"action": "new_tab"}),
+    "open a new tab": ("hotkey_action", {"action": "new_tab"}),
+    "create new tab": ("hotkey_action", {"action": "new_tab"}),
+    "new tab kholo": ("hotkey_action", {"action": "new_tab"}),
+    "tab kholo": ("hotkey_action", {"action": "new_tab"}),
+    "close tab": ("hotkey_action", {"action": "close_tab"}),
+    "tab band karo": ("hotkey_action", {"action": "close_tab"}),
     "open address bar": ("hotkey_action", {"action": "address_bar"}),
     "next tab": ("hotkey_action", {"action": "next_tab"}),
     "previous tab": ("hotkey_action", {"action": "prev_tab"}),
@@ -379,10 +392,10 @@ class CommandRouter:
 
         # Preserve full phrase for one-shot typing / raw CLI / learning / routine saving
         single_override = None
-        for head in ("type ", "run command ", "replace ", "save routine ", "create routine "):
-            if low.startswith(head):
-                single_override = self.parse_single(cleaned)
-                break
+        if re.match(r"^type(?:[\s,:]+|$)", low) or any(
+            low.startswith(head) for head in ("run command ", "replace ", "save routine ", "create routine ")
+        ):
+            single_override = self.parse_single(cleaned)
         if single_override is not None:
             return RouteResult(kind="steps", steps=(single_override,), raw=raw)
 

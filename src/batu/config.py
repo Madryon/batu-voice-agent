@@ -113,10 +113,15 @@ class APIConfig:
     openai_keys: tuple[str, ...] = ()
     gemini_keys: tuple[str, ...] = ()
     groq_keys: tuple[str, ...] = ()
+    xai_keys: tuple[str, ...] = ()
     openrouter_keys: tuple[str, ...] = ()
     realtime_enabled: bool = False
     realtime_model: str = "gpt-realtime-2.1"
     openai_chat_model: str = "gpt-4o-mini"
+    gemini_chat_model: str = "gemini-2.5-flash"
+    gemini_stt_enabled: bool = False
+    gemini_stt_model: str = "gemini-2.5-flash"
+    xai_model: str = "grok-4.3"
     timeout_s: float = 8.0
     cloud_backoff_s: float = 60.0
 
@@ -173,7 +178,8 @@ class BatuConfig:
         "keyboard": "osk.exe",
     })
     hotwords: tuple[str, ...] = (
-        "hey batu", "open whatsapp web", "open gemini", "open claude", "open brave",
+        "hey batu", "new tab", "open new tab", "close tab", "next tab", "previous tab",
+        "search on youtube", "open whatsapp web", "open gemini", "open claude", "open brave",
         "open vscode", "open youtube", "close gemini", "close vscode", "close settings",
         "type on screen", "type this", "stop typing", "turn off pc", "1828", "exit batu",
     )
@@ -217,12 +223,13 @@ def load_env_map(env_path: Optional[Path] = None) -> dict[str, str]:
     return out
 
 
-def _split_keys(raw_multi: str, raw_single: str) -> tuple[str, ...]:
+def _split_keys(*raw_values: str) -> tuple[str, ...]:
     vals: list[str] = []
-    for chunk in f"{raw_multi},{raw_single}".split(","):
-        tok = chunk.strip()
-        if tok and tok not in vals:
-            vals.append(tok)
+    for raw in raw_values:
+        for chunk in str(raw or "").split(","):
+            tok = chunk.strip()
+            if tok and tok not in vals:
+                vals.append(tok)
     return tuple(vals)
 
 
@@ -332,6 +339,7 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
     api_raw = _section(raw, "hybrid_brain")
     offline_env = env_map.get("OFFLINE_MODE", "").lower() in ("1", "true", "yes")
     realtime_env = env_map.get("OPENAI_REALTIME", "").lower() in ("1", "true", "yes")
+    gem_stt_env = env_map.get("GEMINI_VOICE_STT", "").lower() in ("1", "true", "yes")
     api_cfg = APIConfig(
         hybrid_enabled=bool(api_raw.get("enabled", True)),
         offline_mode=offline_env or bool(api_raw.get("offline_mode", False)),
@@ -340,10 +348,15 @@ def load_config(config_path: Optional[Path] = None) -> BatuConfig:
         openai_keys=_split_keys(env_map.get("OPENAI_API_KEYS", ""), env_map.get("OPENAI_API_KEY", "")),
         gemini_keys=_split_keys(env_map.get("GEMINI_API_KEYS", ""), env_map.get("GEMINI_API_KEY", "")),
         groq_keys=_split_keys(env_map.get("GROQ_API_KEYS", ""), env_map.get("GROQ_API_KEY", "")),
+        xai_keys=_split_keys(env_map.get("XAI_API_KEYS", ""), env_map.get("XAI_API_KEY", ""), env_map.get("GROK_XAI_KEY", "")),
         openrouter_keys=_split_keys(env_map.get("OPENROUTER_API_KEYS", ""), env_map.get("OPENROUTER_API_KEY", "")),
         realtime_enabled=realtime_env or bool(api_raw.get("realtime_enabled", False)),
         realtime_model=str(env_map.get("OPENAI_REALTIME_MODEL") or api_raw.get("realtime_model", "gpt-realtime-2.1")),
         openai_chat_model=str(api_raw.get("openai_chat_model", "gpt-4o-mini")),
+        gemini_chat_model=str(env_map.get("GEMINI_CHAT_MODEL") or api_raw.get("gemini_chat_model", "gemini-2.5-flash")),
+        gemini_stt_enabled=gem_stt_env or bool(api_raw.get("gemini_stt_enabled", False)),
+        gemini_stt_model=str(env_map.get("GEMINI_STT_MODEL") or api_raw.get("gemini_stt_model", "gemini-2.5-flash")),
+        xai_model=str(env_map.get("XAI_MODEL") or api_raw.get("xai_model", "grok-4.3")),
         timeout_s=float(api_raw.get("timeout_s", 8.0)),
         cloud_backoff_s=float(api_raw.get("cloud_backoff_s", 60.0)),
     )
